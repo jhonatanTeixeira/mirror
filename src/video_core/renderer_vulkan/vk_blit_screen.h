@@ -8,6 +8,7 @@
 
 #include <list>
 #include <memory>
+#include <optional>
 
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/renderer_vulkan/present/layer.h"
@@ -55,7 +56,23 @@ public:
                      const Layout::FramebufferLayout& layout, size_t current_swapchain_image_count,
                      VkFormat current_swapchain_view_format);
 
+    /// Draws like DrawToFrame, presenting the given image in place of the guest framebuffer
+    void DrawGeneratedToFrame(const Device& device, RasterizerVulkan& rasterizer, Frame* frame,
+                              std::span<const Tegra::FramebufferConfig> framebuffers,
+                              const Layout::FramebufferLayout& layout,
+                              size_t current_swapchain_image_count,
+                              VkFormat current_swapchain_view_format, VkImage image,
+                              VkImageView view, VkExtent2D extent);
+
     void PrepareFrame(const Device& device, Frame* frame, const Layout::FramebufferLayout& layout);
+
+    /// The guest image last drawn, when the screen is a single layer frame generation can copy
+    [[nodiscard]] std::optional<FrameGenSource> GetFrameGenSource() const {
+        if (layers.size() != 1) {
+            return std::nullopt;
+        }
+        return layers.front().GetFrameGenSource();
+    }
 
     /// Draws the overlay panels on top (the screen's pass only: never in a screenshot or the
     /// applets' capture)

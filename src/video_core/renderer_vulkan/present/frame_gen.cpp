@@ -7,6 +7,8 @@
 #include <filesystem>
 
 #include "video_core/renderer_vulkan/present/frame_gen.h"
+#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
+#include "video_core/renderer_vulkan/present/layer.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -187,6 +189,58 @@ void CopyPresentedFrame(vk::CommandBuffer cmdbuf, VkImage source, LsfgImage& des
     destination.SetLayout(VK_IMAGE_LAYOUT_GENERAL);
 }
 
+void BlitGuestRegion(vk::CommandBuffer cmdbuf, const FrameGenSource& source,
+                     LsfgImage& destination) {
+    constexpr VkAccessFlags GUEST_WRITES = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                           VK_ACCESS_SHADER_WRITE_BIT |
+                                           VK_ACCESS_TRANSFER_WRITE_BIT;
+    constexpr VkPipelineStageFlags GUEST_STAGES = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                                  VK_PIPELINE_STAGE_TRANSFER_BIT;
+    const VkExtent2D extent = destination.Extent();
+
+    const std::array before{
+        MakeTransitionBarrier(source.image, GUEST_WRITES, VK_ACCESS_TRANSFER_READ_BIT,
+                              VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL),
+        MakeTransitionBarrier(destination.Handle(), VK_ACCESS_SHADER_READ_BIT,
+                              VK_ACCESS_TRANSFER_WRITE_BIT, destination.Layout(),
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+    };
+    cmdbuf.PipelineBarrier(GUEST_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, {}, {}, before);
+
+    const VkImageSubresourceLayers subresource{
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .mipLevel = 0,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    const VkImageBlit region{
+        .srcSubresource = subresource,
+        .srcOffsets = {source.region[0], source.region[1]},
+        .dstSubresource = subresource,
+        .dstOffsets = {VkOffset3D{0, 0, 0}, VkOffset3D{static_cast<s32>(extent.width),
+                                                       static_cast<s32>(extent.height), 1}},
+    };
+    const bool same_size =
+        source.extent.width == extent.width && source.extent.height == extent.height;
+    cmdbuf.BlitImage(source.image, VK_IMAGE_LAYOUT_GENERAL, destination.Handle(),
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region,
+                     same_size ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+
+    const std::array after{
+        MakeTransitionBarrier(source.image, VK_ACCESS_TRANSFER_READ_BIT, GUEST_WRITES,
+                              VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL),
+        MakeTransitionBarrier(destination.Handle(), VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                              VK_IMAGE_LAYOUT_GENERAL),
+    };
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           GUEST_STAGES | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, {}, {}, after);
+
+    destination.SetLayout(VK_IMAGE_LAYOUT_GENERAL);
+}
+
 } // Anonymous namespace
 
 FrameGen::FrameGen(MemoryAllocator& memory_allocator_, Scheduler& scheduler_)
@@ -195,7 +249,7 @@ FrameGen::FrameGen(MemoryAllocator& memory_allocator_, Scheduler& scheduler_)
 FrameGen::~FrameGen() = default;
 
 void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
-                       VkExtent2D guest_extent) {
+                       VkExtent2D guest_extent, const std::optional<FrameGenSource>& source) {
     generated = false;
 
     if (!shaders) {
@@ -206,7 +260,9 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
         if (chain) {
             scheduler.Finish();
             chain.reset();
+            outputs = {};
         }
+        peak_source_extent = {};
         warm_streak = 0;
         return;
     }
@@ -216,19 +272,39 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
         return;
     }
 
-    if (!frame->storage_view) {
+    peak_guest_extent.width = std::max(peak_guest_extent.width, guest_extent.width);
+    peak_guest_extent.height = std::max(peak_guest_extent.height, guest_extent.height);
+
+    const VkExtent2D frame_extent{.width = frame->width, .height = frame->height};
+    if (source) {
+        // Dynamic resolution only stretches into the largest size seen, rebuilding on growth
+        peak_source_extent.width = std::max(peak_source_extent.width, source->extent.width);
+        peak_source_extent.height = std::max(peak_source_extent.height, source->extent.height);
+    }
+    // Generating before upscaling only pays off while the guest image is the smaller one
+    const bool before_upscale =
+        source && static_cast<u64>(peak_source_extent.width) * peak_source_extent.height <=
+                      static_cast<u64>(frame_extent.width) * frame_extent.height;
+    if (!before_upscale && !frame->storage_view) {
         warm_streak = 0;
         return;
     }
 
-    peak_guest_extent.width = std::max(peak_guest_extent.width, guest_extent.width);
-    peak_guest_extent.height = std::max(peak_guest_extent.height, guest_extent.height);
-
-    const VkExtent2D extent{.width = frame->width, .height = frame->height};
-    const f32 flow_scale = ConfiguredFlowScale(peak_guest_extent, extent);
+    const VkExtent2D extent = before_upscale ? peak_source_extent : frame_extent;
+    const VkFormat chain_format = before_upscale ? LSFG_DEFAULT_FORMAT : format;
+    f32 flow_scale = ConfiguredFlowScale(peak_guest_extent, frame_extent);
+    if (before_upscale) {
+        // The flow resolution stays relative to the presented size
+        constexpr f32 FLOW_SCALE_STEPS = 20.0f;
+        const f32 relative = flow_scale * static_cast<f32>(frame_extent.width) /
+                             static_cast<f32>(extent.width);
+        flow_scale = std::clamp(std::ceil(relative * FLOW_SCALE_STEPS) / FLOW_SCALE_STEPS,
+                                0.25f, 1.0f);
+    }
     if (!chain || built_extent.width != extent.width || built_extent.height != extent.height ||
-        built_format != format || built_flow_scale != flow_scale) {
-        Rebuild(device, extent, format, flow_scale);
+        built_format != chain_format || built_flow_scale != flow_scale ||
+        built_before_upscale != before_upscale) {
+        Rebuild(device, extent, chain_format, flow_scale, before_upscale);
     }
 
     const u64 count = frame_count++;
@@ -240,12 +316,18 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
     generated = warm && warm_streak >= LSFG_RECURRENCE_FRAMES && plan.generations > 0;
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([this, source = *frame->image, extent, count,
-                      dispatch = warm](vk::CommandBuffer cmdbuf) {
-        CopyPresentedFrame(cmdbuf, source, chain->Input(count), extent);
+    scheduler.Record([this, presented = *frame->image, guest = before_upscale ? source : std::nullopt,
+                      extent, count, dispatch = warm](vk::CommandBuffer cmdbuf) {
+        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
+        if (guest) {
+            BlitGuestRegion(cmdbuf, *guest, chain->Input(count));
+        } else {
+            CopyPresentedFrame(cmdbuf, presented, chain->Input(count), extent);
+        }
         if (dispatch) {
             chain->DispatchShared(cmdbuf, count);
         }
+        GpuProf::End(cmdbuf, prof, GpuProf::LsfgShared); // GPUPROF
     });
 
     const bool dump_requested = generated && Settings::values.frame_gen_dump_flow.GetValue();
@@ -280,20 +362,56 @@ void FrameGen::GenerateInto(const Device& device, Frame* destination, size_t gen
     scheduler.Record([this, count = last_count, generation_count = last_generations, generation,
                       target = destination->index, image = *destination->image,
                       extent](vk::CommandBuffer cmdbuf) {
+        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         chain->DispatchGeneration(cmdbuf, count, generation_count, generation, target, image,
                                   extent);
+        GpuProf::End(cmdbuf, prof, GpuProf::LsfgGen); // GPUPROF
     });
 }
 
-void FrameGen::Rebuild(const Device& device, VkExtent2D extent, VkFormat format, f32 flow_scale) {
+const LsfgImage& FrameGen::GenerateBeforeUpscale(const Device& device, size_t generation) {
+    LsfgImage& output = outputs[generation];
+    const u32 target = static_cast<u32>(generation);
+    chain->SetTarget(device, last_generations, generation, target, output.View());
+
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([this, count = last_count, generation_count = last_generations, generation,
+                      target, image = output.Handle(),
+                      extent = output.Extent()](vk::CommandBuffer cmdbuf) {
+        // The previous frame's upscale may still be reading this output
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
+        chain->DispatchGeneration(cmdbuf, count, generation_count, generation, target, image,
+                                  extent);
+        GpuProf::End(cmdbuf, prof, GpuProf::LsfgGen); // GPUPROF
+        cmdbuf.PipelineBarrier(
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+            MakeTransitionBarrier(image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                  VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL));
+    });
+    return output;
+}
+
+void FrameGen::Rebuild(const Device& device, VkExtent2D extent, VkFormat format, f32 flow_scale,
+                       bool before_upscale) {
     scheduler.Finish();
     chain.reset();
+    outputs = {};
 
     built_flow_scale = flow_scale;
 
     chain.emplace(device, memory_allocator, *shaders, extent, format, built_flow_scale);
+    if (before_upscale) {
+        for (auto& output : outputs) {
+            output = LsfgImage(device, memory_allocator, extent, LSFG_DEFAULT_FORMAT);
+        }
+    }
     built_extent = extent;
     built_format = format;
+    built_before_upscale = before_upscale;
     frame_count = 0;
     warm_streak = 0;
     generated = false;

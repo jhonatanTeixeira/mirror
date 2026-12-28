@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <optional>
 #include <variant>
 
@@ -39,6 +40,13 @@ struct PresentPushConstants;
 class RasterizerVulkan;
 class Scheduler;
 
+// Region of the guest image a layer last presented, before any upscaling
+struct FrameGenSource {
+    VkImage image{};
+    std::array<VkOffset3D, 2> region{};
+    VkExtent2D extent{};
+};
+
 class Layer final {
 public:
     explicit Layer(const Device& device, MemoryAllocator& memory_allocator, Scheduler& scheduler,
@@ -53,7 +61,22 @@ public:
                        const Tegra::FramebufferConfig& framebuffer,
                        const Layout::FramebufferLayout& layout);
 
+    [[nodiscard]] const std::optional<FrameGenSource>& GetFrameGenSource() const {
+        return frame_gen_source;
+    }
+
+    // While set, the next draws present this image in place of the guest framebuffer
+    void SetGeneratedSource(VkImage image, VkImageView view, VkExtent2D extent) {
+        generated_image = image;
+        generated_view = view;
+        generated_extent = extent;
+    }
+
 private:
+    void Upscale(const Device& device, size_t image_index, bool is_applet, VkImage source_image,
+                 VkImageView& source_image_view, VkExtent2D render_extent,
+                 Common::Rectangle<f32>& crop_rect);
+
     void CreateDescriptorPool(const Device& device);
     void CreateDescriptorSets(const Device& device, VkDescriptorSetLayout layout);
     void CreateStagingBuffer(const Device& device, const Tegra::FramebufferConfig& framebuffer);
@@ -100,6 +123,11 @@ private:
     VkExtent2D post_process_extent{};
 #endif
     std::vector<u64> resource_ticks{};
+
+    std::optional<FrameGenSource> frame_gen_source{};
+    VkImage generated_image{};
+    VkImageView generated_view{};
+    VkExtent2D generated_extent{};
 };
 
 } // namespace Vulkan

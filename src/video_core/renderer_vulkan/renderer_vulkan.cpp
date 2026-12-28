@@ -240,13 +240,21 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
 
     frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
-                      GuestExtent(framebuffers));
+                      GuestExtent(framebuffers), blit_swapchain.GetFrameGenSource());
 
     const size_t generated_frames = frame_gen.GeneratedFrameCount();
     for (size_t generation = 0; generation < generated_frames; ++generation) {
         Frame* generated = present_manager.GetRenderFrame();
-        blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
-        frame_gen.GenerateInto(device, generated, generation);
+        if (frame_gen.GeneratesBeforeUpscale()) {
+            const LsfgImage& output = frame_gen.GenerateBeforeUpscale(device, generation);
+            blit_swapchain.DrawGeneratedToFrame(
+                device, rasterizer, generated, framebuffers, render_window.GetFramebufferLayout(),
+                present_manager.SwapchainImageCount(), swapchain.GetImageViewFormat(),
+                output.Handle(), output.View(), output.Extent());
+        } else {
+            blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
+            frame_gen.GenerateInto(device, generated, generation);
+        }
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
     }

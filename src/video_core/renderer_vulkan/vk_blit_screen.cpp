@@ -164,6 +164,22 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
     }
 }
 
+void BlitScreen::DrawGeneratedToFrame(const Device& device, RasterizerVulkan& rasterizer,
+                                      Frame* frame,
+                                      std::span<const Tegra::FramebufferConfig> framebuffers,
+                                      const Layout::FramebufferLayout& layout,
+                                      size_t current_swapchain_image_count,
+                                      VkFormat current_swapchain_view_format, VkImage image,
+                                      VkImageView view, VkExtent2D extent) {
+    if (layers.size() != 1) {
+        return;
+    }
+    layers.front().SetGeneratedSource(image, view, extent);
+    DrawToFrame(device, rasterizer, frame, framebuffers, layout, current_swapchain_image_count,
+                current_swapchain_view_format);
+    layers.front().SetGeneratedSource({}, {}, {});
+}
+
 vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,
                                               VkImageView image_view,
                                               VkFormat current_view_format) {

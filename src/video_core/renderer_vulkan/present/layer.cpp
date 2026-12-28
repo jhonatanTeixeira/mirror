@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cmath>
 #include <variant>
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/present/anti_alias_pass.h"
@@ -88,6 +90,28 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
                           VkSampler sampler, size_t image_index,
                           const Tegra::FramebufferConfig& framebuffer,
                           const Layout::FramebufferLayout& layout) {
+    if (generated_view) {
+        const bool is_applet =
+            (framebuffer.layer_stack_mask & Service::Nvnflinger::LayerStackBit(
+                                                Service::Nvnflinger::LayerStackId::Recording)) == 0;
+        scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.Wait(resource_ticks[image_index]);
+        SCOPE_EXIT {
+            resource_ticks[image_index] = scheduler.CurrentTick();
+        };
+
+        VkImageView source_image_view = generated_view;
+        Common::Rectangle<f32> crop_rect{0, 0, 1, 1};
+        Upscale(device, image_index, is_applet, generated_image, source_image_view,
+                generated_extent, crop_rect);
+
+        SetMatrixData(device, *out_push_constants, layout);
+        SetVertexData(device, *out_push_constants, layout, crop_rect);
+        UpdateDescriptorSet(device, source_image_view, sampler, image_index);
+        *out_descriptor_set = descriptor_sets[image_index];
+        return;
+    }
+
     const auto texture_info = rasterizer.AccelerateDisplay(
         framebuffer, framebuffer.address + framebuffer.offset, framebuffer.stride);
     const u32 texture_width = texture_info ? texture_info->width : framebuffer.width;
@@ -138,6 +162,44 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
         .height = scaled_height,
     };
 
+    // Frame generation can only copy from guest images (the filter images can't be transfer
+    // sources)
+    frame_gen_source.reset();
+    if (texture_info && source_image == texture_info->image) {
+        const auto to_texel = [](f32 coord, u32 size) {
+            return static_cast<s32>(std::clamp(std::lround(coord * static_cast<f32>(size)), 0L,
+                                               static_cast<long>(size)));
+        };
+        const s32 left = to_texel(crop_rect.left, scaled_width);
+        const s32 right = to_texel(crop_rect.right, scaled_width);
+        const s32 top = to_texel(crop_rect.top, scaled_height);
+        const s32 bottom = to_texel(crop_rect.bottom, scaled_height);
+        const VkExtent2D extent{
+            .width = static_cast<u32>(std::abs(right - left)),
+            .height = static_cast<u32>(std::abs(bottom - top)),
+        };
+        if (extent.width > 0 && extent.height > 0) {
+            frame_gen_source = FrameGenSource{
+                .image = source_image,
+                .region = {VkOffset3D{left, top, 0}, VkOffset3D{right, bottom, 1}},
+                .extent = extent,
+            };
+        }
+    }
+
+    Upscale(device, image_index, is_applet, source_image, source_image_view, render_extent,
+            crop_rect);
+
+    SetMatrixData(device, *out_push_constants, layout);
+    SetVertexData(device, *out_push_constants, layout, crop_rect);
+
+    UpdateDescriptorSet(device, source_image_view, sampler, image_index);
+    *out_descriptor_set = descriptor_sets[image_index];
+}
+
+void Layer::Upscale(const Device& device, size_t image_index, bool is_applet,
+                    VkImage source_image, VkImageView& source_image_view,
+                    VkExtent2D render_extent, Common::Rectangle<f32>& crop_rect) {
     if (auto* fsr = std::get_if<FSR>(&sr_filter)) {
         source_image_view = fsr->Draw(device, scheduler, image_index, source_image, source_image_view, render_extent, crop_rect);
         crop_rect = fsr->OutputCrop();
@@ -148,12 +210,6 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
             crop_rect = {0, 0, 1, 1};
         }
     }
-
-    SetMatrixData(device, *out_push_constants, layout);
-    SetVertexData(device, *out_push_constants, layout, crop_rect);
-
-    UpdateDescriptorSet(device, source_image_view, sampler, image_index);
-    *out_descriptor_set = descriptor_sets[image_index];
 }
 
 void Layer::CreateDescriptorPool(const Device& device) {

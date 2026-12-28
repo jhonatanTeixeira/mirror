@@ -17,7 +17,7 @@
 
 namespace Vulkan::GpuProf {
 
-enum Tag : u8 { Free = 0, Submit = 1, Fsr = 2, Present = 3, Rp = 4 };
+enum Tag : u8 { Free = 0, Submit = 1, Fsr = 2, Present = 3, Rp = 4, LsfgShared = 5, LsfgGen = 6 };
 
 struct Agg {
     double ns{};
@@ -39,7 +39,8 @@ struct State {
     double rp_ns{};
     u32 cur_rp{~0U};
     std::string cur_key;
-    double busy_ns{}, fsr_ns{}, present_ns{};
+    double busy_ns{}, fsr_ns{}, present_ns{}, lsfg_shared_ns{}, lsfg_gen_ns{};
+    u32 lsfg_shareds{}, lsfg_gens{};
     u64 first_ts{~0ULL}, last_ts{};
     u32 submits{}, fsrs{}, presents{};
     std::atomic<u32> frames{0};
@@ -111,6 +112,13 @@ inline void Log() {
              frames / secs, s.submits, busy_ms, wall_ms, wall_ms > 0 ? 100.0 * busy_ms / wall_ms : 0.0,
              frames ? busy_ms / frames : 0.0, s.fsrs ? s.fsr_ns / 1e6 / s.fsrs : 0.0,
              s.presents ? s.present_ns / 1e6 / s.presents : 0.0);
+    if (s.lsfg_shareds || s.lsfg_gens) {
+        LOG_INFO(Render_Vulkan,
+                 "GPUPROF lsfg shared_ms={:.2f} x{:.1f}/s gen_ms={:.2f} x{:.1f}/s total_ms_per_s={:.0f}",
+                 s.lsfg_shareds ? s.lsfg_shared_ns / 1e6 / s.lsfg_shareds : 0.0, s.lsfg_shareds / secs,
+                 s.lsfg_gens ? s.lsfg_gen_ns / 1e6 / s.lsfg_gens : 0.0, s.lsfg_gens / secs,
+                 (s.lsfg_shared_ns + s.lsfg_gen_ns) / 1e6 / secs);
+    }
     std::vector<std::pair<std::string, Agg>> v(s.rp.begin(), s.rp.end());
     std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.ns > b.second.ns; });
     const double f = frames ? frames : 1.0;
@@ -132,7 +140,8 @@ inline void Log() {
     }
     s.rp.clear();
     s.rp_ns = 0;
-    s.busy_ns = s.fsr_ns = s.present_ns = 0;
+    s.busy_ns = s.fsr_ns = s.present_ns = s.lsfg_shared_ns = s.lsfg_gen_ns = 0;
+    s.lsfg_shareds = s.lsfg_gens = 0;
     s.first_ts = ~0ULL;
     s.last_ts = 0;
     s.submits = s.fsrs = s.presents = 0;
@@ -171,6 +180,14 @@ inline void Harvest(u32 slot) {
         case Present:
             s.present_ns += dt;
             ++s.presents;
+            break;
+        case LsfgShared:
+            s.lsfg_shared_ns += dt;
+            ++s.lsfg_shareds;
+            break;
+        case LsfgGen:
+            s.lsfg_gen_ns += dt;
+            ++s.lsfg_gens;
             break;
         default:
             break;
