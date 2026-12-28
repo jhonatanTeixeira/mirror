@@ -32,7 +32,7 @@ public:
     virtual void RegisterHostThread() = 0;
     virtual void GatherGPUDirtyMemory(std::function<void(PAddr, size_t)>& callback) = 0;
     [[nodiscard]] virtual u64 GPUTicks() = 0;
-    virtual void EndGameFrame() = 0;
+    virtual void EndGameFrame(u32 generated_frames) = 0;
 
 protected:
     ~Host() = default;

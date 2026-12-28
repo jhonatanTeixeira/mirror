@@ -103,8 +103,8 @@ u64 System::GPUTicks() {
     return CoreTiming().GetGPUTicks();
 }
 
-void System::EndGameFrame() {
-    GetPerfStats().EndGameFrame();
+void System::EndGameFrame(u32 generated_frames) {
+    GetPerfStats().EndGameFrame(generated_frames);
 }
 
 } // namespace Core

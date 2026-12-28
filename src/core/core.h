@@ -423,7 +423,7 @@ public:
         Kernel::KTransferMemory& transfer_memory) override;
     [[nodiscard]] const u8* DeviceMemoryBase() override;
     [[nodiscard]] Core::Memory::GuestMemoryAccess& ApplicationGuestMemory() override;
-    void EndGameFrame() override;
+    void EndGameFrame(u32 generated_frames) override;
 
     /// Tells if system is running on multicore.
     [[nodiscard]] bool IsMulticore() const;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <utility>
 
+#include "common/logging.h" // GPUPROF
 #include "video_core/renderer_vulkan/present/frame_gen_pacer.h"
 
 import common.settings;
@@ -23,7 +24,9 @@ constexpr f32 PROBE_THROUGHPUT_TOLERANCE = 0.95f;
 constexpr f32 PROBE_BASE_COLLAPSE_RATIO = 0.70f;
 constexpr f32 PROBE_MARGINAL_GAIN = 1.15f;
 constexpr f32 TARGET_SATISFIED_RATIO = 0.95f;
-constexpr f32 UNLOADED_BASE_RETENTION = 0.75f;
+constexpr f32 UNLOADED_BASE_RETENTION = 0.90f;
+// A generation step must keep at least this much of the base rate it had one step lower
+constexpr f32 LOADED_BASE_RETENTION = 0.90f;
 constexpr f32 CREDIT_EPSILON = 1.0e-4f;
 constexpr u32 MAX_PROBE_FAILURES = 4;
 
@@ -31,6 +34,9 @@ constexpr auto STABILIZATION_DURATION = std::chrono::seconds(1);
 constexpr auto PROBE_DURATION = std::chrono::seconds(1);
 constexpr auto DEFICIT_DURATION = std::chrono::seconds(1);
 constexpr auto PROBE_STEP_DELAY = std::chrono::milliseconds(250);
+// While generating, a step is periodically dropped to measure what it costs the base rate
+constexpr auto FIRST_DOWN_PROBE_DELAY = std::chrono::seconds(3);
+constexpr auto DOWN_PROBE_INTERVAL = std::chrono::seconds(10);
 
 [[nodiscard]] Clock::duration ProbeBackoff(u32 failures) {
     switch (failures) {
@@ -145,6 +151,45 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
                                 size_t ceiling) {
     limit = std::min(limit, ceiling);
 
+    if (down_probe_until) {
+        if (now < *down_probe_until) {
+            return;
+        }
+        down_probe_until.reset();
+        next_down_probe = now + DOWN_PROBE_INTERVAL;
+        deficit_since.reset();
+        output_credit = 0.0f;
+        if (limit == 0) {
+            // The base rate without any generation: replaces whatever was measured earlier
+            unloaded_base_rate = base_rate;
+        }
+        LOG_INFO(Render_Vulkan, "GPUPROF fgpacer down-probe limit {}->{} base {:.1f} vs {:.1f} -> {}", // GPUPROF
+                 down_probe_restore_limit, limit, down_probe_loaded_rate, base_rate, // GPUPROF
+                 down_probe_loaded_rate < base_rate * LOADED_BASE_RETENTION ? "keep lower" : "restore"); // GPUPROF
+        if (down_probe_loaded_rate < base_rate * LOADED_BASE_RETENTION) {
+            // The dropped step cost too much of the game's own frame rate: keep it dropped
+            probe_failures = std::min(probe_failures + 1, MAX_PROBE_FAILURES);
+            next_probe = now + ProbeBackoff(probe_failures);
+            return;
+        }
+        limit = std::min(down_probe_restore_limit, ceiling);
+        return;
+    }
+
+    if (limit == 0 || probe_until) {
+        next_down_probe.reset();
+    } else if (!next_down_probe) {
+        next_down_probe = now + FIRST_DOWN_PROBE_DELAY;
+    } else if (now >= *next_down_probe) {
+        down_probe_loaded_rate = base_rate;
+        down_probe_restore_limit = limit;
+        --limit;
+        down_probe_until = now + PROBE_DURATION;
+        deficit_since.reset();
+        output_credit = 0.0f;
+        return;
+    }
+
     if (probe_until) {
         if (now < *probe_until) {
             return;
@@ -165,6 +210,9 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
         const bool emulation_slowed = unloaded_base_rate > 0.0f &&
                                       base_rate < unloaded_base_rate * UNLOADED_BASE_RETENTION;
 
+        LOG_INFO(Render_Vulkan, "GPUPROF fgpacer up-probe limit {}->{} base {:.1f} (was {:.1f}, unloaded {:.1f}) -> {}", // GPUPROF
+                 probe_previous_limit, limit, base_rate, probe_base_rate, unloaded_base_rate, // GPUPROF
+                 (throughput_regressed || collapsed_for_marginal_gain || emulation_slowed) ? "rollback" : "keep"); // GPUPROF
         if (throughput_regressed || collapsed_for_marginal_gain || emulation_slowed) {
             limit = probe_previous_limit;
             probe_failures = std::min(probe_failures + 1, MAX_PROBE_FAILURES);
@@ -211,11 +259,18 @@ void FrameGenPacer::DeferEvaluations(Clock::duration amount) {
     defer(stable_until);
     defer(probe_until);
     defer(next_probe);
+    defer(down_probe_until);
+    defer(next_down_probe);
     deficit_since.reset();
 }
 
 void FrameGenPacer::Stabilize(Clock::time_point now) {
     stable_until = now + STABILIZATION_DURATION;
+    if (down_probe_until) {
+        limit = down_probe_restore_limit;
+        down_probe_until.reset();
+    }
+    next_down_probe.reset();
     probe_until.reset();
     deficit_since.reset();
     smoothed_interval = 0.0f;
@@ -228,10 +283,14 @@ void FrameGenPacer::Reset() {
     probe_until.reset();
     next_probe.reset();
     deficit_since.reset();
+    down_probe_until.reset();
+    next_down_probe.reset();
     smoothed_interval = 0.0f;
     output_credit = 0.0f;
     probe_base_rate = 0.0f;
     unloaded_base_rate = 0.0f;
+    down_probe_loaded_rate = 0.0f;
+    down_probe_restore_limit = 0;
     issued_generations = 0;
     probe_previous_limit = 0;
     limit = 0;

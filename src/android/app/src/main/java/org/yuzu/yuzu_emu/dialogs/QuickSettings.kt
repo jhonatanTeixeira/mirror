@@ -791,8 +791,10 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
             if (BooleanSetting.RENDERER_FRAME_GEN.getBoolean(needsGlobal = false)) {
                 BooleanSetting.RENDERER_FRAME_GEN.setBoolean(false)
             } else {
+                // Fill up to the target instead of forcing a fixed multiplier, which can cost the
+                // game its own frame rate on a busy GPU
                 IntSetting.RENDERER_FRAME_GEN_MULTIPLIER.setInt(multiplierValues.first())
-                IntSetting.RENDERER_FRAME_GEN_TARGET_RATE.setInt(0)
+                IntSetting.RENDERER_FRAME_GEN_TARGET_RATE.setInt(60)
                 BooleanSetting.RENDERER_FRAME_GEN.setBoolean(true)
             }
             saveSettings()

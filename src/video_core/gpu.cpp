@@ -213,8 +213,8 @@ struct GPU::Impl {
         return gpu_tick / GpuClockMultiplier(Settings::values.gpu_clock.GetValue());
     }
 
-    void RendererFrameEndNotify() {
-        system.EndGameFrame();
+    void RendererFrameEndNotify(u32 generated_frames) {
+        system.EndGameFrame(generated_frames);
     }
 
     /// Performs any additional setup necessary in order to begin GPU emulation.
@@ -539,8 +539,8 @@ bool GPU::UseNvdec() const {
     return impl->use_nvdec;
 }
 
-void GPU::RendererFrameEndNotify() {
-    impl->RendererFrameEndNotify();
+void GPU::RendererFrameEndNotify(u32 generated_frames) {
+    impl->RendererFrameEndNotify(generated_frames);
 }
 
 void GPU::Start() {

@@ -230,6 +230,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     Frame* frame = present_manager.GetRenderFrame();
 
     scheduler.RequestOutsideRenderPassOperationContext();
+    u32 presented_generated = 0;
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                                render_window.GetFramebufferLayout(),
                                present_manager.SwapchainImageCount(),
@@ -249,6 +250,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
     }
+    presented_generated = static_cast<u32>(generated_frames);
 #endif
 
     scheduler.Flush(*frame->render_ready);
@@ -258,7 +260,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     scheduler.DispatchWork();
 #endif
 
-    gpu.RendererFrameEndNotify();
+    gpu.RendererFrameEndNotify(presented_generated);
     rasterizer.TickFrame();
 }
 

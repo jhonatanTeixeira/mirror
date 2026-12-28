@@ -33,12 +33,16 @@ private:
     std::optional<Clock::time_point> probe_until;
     std::optional<Clock::time_point> next_probe;
     std::optional<Clock::time_point> deficit_since;
+    std::optional<Clock::time_point> down_probe_until;
+    std::optional<Clock::time_point> next_down_probe;
     f32 smoothed_interval{};
     f32 output_credit{};
     f32 probe_base_rate{};
     f32 unloaded_base_rate{};
+    f32 down_probe_loaded_rate{};
     size_t issued_generations{};
     size_t probe_previous_limit{};
+    size_t down_probe_restore_limit{};
     size_t limit{};
     u32 probe_failures{};
 };
