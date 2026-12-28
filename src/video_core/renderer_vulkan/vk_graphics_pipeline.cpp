@@ -280,6 +280,9 @@ GraphicsPipeline::GraphicsPipeline(
                                                 [](const auto& d) { return d.is_written; }) ||
                             std::ranges::any_of(info->image_descriptors,
                                                 [](const auto& d) { return d.is_written; });
+        reads_storage |= info->uses_global_memory || !info->storage_buffers_descriptors.empty() ||
+                         !info->image_buffer_descriptors.empty() ||
+                         !info->image_descriptors.empty();
         uses_pointer_windows |= info->uses_pointer_windows;
         stage_infos[stage] = *info;
         enabled_uniform_buffer_masks[stage] = info->constant_buffer_mask;
@@ -611,10 +614,20 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     texture_cache.UpdateRenderTargets(false);
     texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
                                                                                  views.size()});
+    if (scheduler.HasPendingFragmentBarrier()) {
+        scheduler.ResolveFragmentBarrier(
+            has_side_effects || reads_storage ||
+            texture_cache.SamplesRenderTarget(
+                std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()}));
+    }
     if (IsBuilt() && !pipeline) {
         return false;
     }
-    return ConfigureDraw(rescaling, render_area);
+    const bool configured = ConfigureDraw(rescaling, render_area);
+    if (has_side_effects) {
+        scheduler.MarkRenderPassSideEffects();
+    }
+    return configured;
 }
 
 bool GraphicsPipeline::IsDeviceContiguous(GPUVAddr begin, GPUVAddr end) const {

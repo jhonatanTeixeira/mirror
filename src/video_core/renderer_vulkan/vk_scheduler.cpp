@@ -15,6 +15,7 @@
 
 
 #include "video_core/gpu_logging/gpu_logging.h"
+#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #include "video_core/renderer_vulkan/vk_command_pool.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
@@ -50,6 +51,7 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
 
     AcquireNewChunk();
+    GpuProf::Init(device); // GPUPROF
     AllocateWorkerCommandBuffer();
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
 }
@@ -114,8 +116,16 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
     for (u32 i = 0; i < clear_value_count && i < values.size(); ++i) {
         values[i] = clear_values[i];
     }
-    Record([renderpass, framebuffer_handle, render_area, values, clear_value_count](
-               vk::CommandBuffer cmdbuf) {
+    // GPUPROF
+    const RenderPassKey& gp_key = framebuffer->RenderPassKeyBase();
+    std::string gp_name = std::format("{}x{} imgs={} clr={} c0={} d={}", render_area.width,
+                                      render_area.height, framebuffer->NumImages(), clear_value_count,
+                                      static_cast<int>(gp_key.color_formats[0]),
+                                      static_cast<int>(gp_key.depth_format));
+    gp_cur_name = gp_name; // GPUPROF
+    Record([renderpass, framebuffer_handle, render_area, values, clear_value_count,
+            gp_name = std::move(gp_name)](vk::CommandBuffer cmdbuf) {
+        GpuProf::BeginRp(cmdbuf, gp_name); // GPUPROF
         const VkRenderPassBeginInfo renderpass_bi{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .pNext = nullptr,
@@ -132,6 +142,8 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
         cmdbuf.BeginRenderPass(renderpass_bi, VK_SUBPASS_CONTENTS_INLINE);
     });
     num_renderpass_images = framebuffer->NumImages();
+    pending_fragment_barrier = false;
+    renderpass_has_side_effects = false;
     renderpass_images = framebuffer->Images();
     renderpass_image_ranges = framebuffer->ImageRanges();
     framebuffer->MarkResolveShadowsUpToDate();
@@ -216,13 +228,21 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
         render_area.height == state.render_area.height) {
         return;
     }
+    // GPUPROF
+    if (state.renderpass) {
+        const RenderPassKey& k = framebuffer->RenderPassKeyBase();
+        GpuProf::NoteKey(std::format("switch [{}] -> [{}x{} imgs={} c0={} d={}]", gp_cur_name,
+                                     render_area.width, render_area.height, framebuffer->NumImages(),
+                                     static_cast<int>(k.color_formats[0]),
+                                     static_cast<int>(k.depth_format)));
+    }
     // Ends any active pass and realizes a deferred clear
     EndRenderPass();
     BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0);
 }
 
-void Scheduler::RequestOutsideRenderPassOperationContext() {
-    EndRenderPass();
+void Scheduler::RequestOutsideRenderPassOperationContext(std::source_location loc) {
+    EndRenderPass(loc);
 }
 
 bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
@@ -332,6 +352,7 @@ void Scheduler::AllocateWorkerCommandBuffer() {
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
         .pInheritanceInfo = nullptr,
     });
+    GpuProf::S().cur_submit = GpuProf::Begin(current_cmdbuf); // GPUPROF
     current_upload_cmdbuf = vk::CommandBuffer(command_pool->Commit(), device.GetDispatchLoader());
     current_upload_cmdbuf.Begin({
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -356,6 +377,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         };
         upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, WRITE_BARRIER);
         upload_cmdbuf.End();
+        GpuProf::End(cmdbuf, GpuProf::S().cur_submit, GpuProf::Submit); // GPUPROF
         cmdbuf.End();
 
         if (on_submit) {
@@ -402,12 +424,13 @@ void Scheduler::EndPendingOperations() {
     EndRenderPass();
 }
 
-void Scheduler::EndRenderPass()
+void Scheduler::EndRenderPass(std::source_location loc)
     {
         RealizeDeferredClear();
         if (!state.renderpass) {
             return;
         }
+        GpuProf::NoteEnd(loc); // GPUPROF
 
         query_cache->CounterClose(VideoCommon::QueryType::StreamingByteCount);
 
@@ -461,6 +484,7 @@ void Scheduler::EndRenderPass()
                 };
             }
             cmdbuf.EndRenderPass();
+            GpuProf::EndRp(cmdbuf); // GPUPROF
             cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, vk::PIPELINE_STAGE_GRAPHICS_COMPUTE,
                                    0, nullptr, nullptr, vk::Span(barriers.data(), num_images));
@@ -477,8 +501,24 @@ void Scheduler::EndRenderPass()
             }
         });
 
+        if (pending_memory_barrier) {
+            Record([](vk::CommandBuffer cmdbuf) {
+                static constexpr VkMemoryBarrier WRITES_TO_ALL{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+                };
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, WRITES_TO_ALL);
+            });
+            pending_memory_barrier = false;
+        }
+
         state.renderpass = VkRenderPass{};
         num_renderpass_images = 0;
+        pending_fragment_barrier = false;
+        renderpass_has_side_effects = false;
     }
 
 

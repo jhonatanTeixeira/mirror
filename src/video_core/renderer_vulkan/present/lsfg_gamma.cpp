@@ -79,6 +79,7 @@ LsfgGamma::LsfgGamma(const Device& device, MemoryAllocator& memory_allocator,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_COMPARE_OP_NEVER, true);
     const VkSampler edge_sampler =
         resources.GetSampler(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_COMPARE_OP_ALWAYS, false);
+    const VkImageView null_view = resources.GetNullView();
 
     size_t next = 0;
     for (size_t slot = 0; slot < LSFG_GENERATION_SLOTS; ++slot) {
@@ -100,7 +101,7 @@ LsfgGamma::LsfgGamma(const Device& device, MemoryAllocator& memory_allocator,
                 .AddSampler(edge_sampler)
                 .AddSampledImages((*inputs)[(i + 2) % LSFG_HISTORY_SLOTS])
                 .AddSampledImages((*inputs)[i % LSFG_HISTORY_SLOTS])
-                .AddSampledImage(previous)
+                .AddSampledImage(previous, null_view)
                 .AddStorageImages(temp1)
                 .Build(device);
         }
@@ -126,7 +127,7 @@ LsfgGamma::LsfgGamma(const Device& device, MemoryAllocator& memory_allocator,
             .AddSampler(sampler)
             .AddSampler(edge_sampler)
             .AddSampledImages(temp2)
-            .AddSampledImage(previous)
+            .AddSampledImage(previous, null_view)
             .AddSampledImage(*flow_input)
             .AddStorageImage(out_image)
             .Build(device);

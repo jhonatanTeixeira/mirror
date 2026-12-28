@@ -101,9 +101,5 @@ void CurrFilter(AU2 pos) {
 }
 
 void main() {
-#if USE_RCAS
-    CurrFilter(AU2(frag_texcoord * vec2(textureSize(InputTexture, 0))));
-#else
     CurrFilter(AU2(gl_FragCoord.xy));
-#endif
 }

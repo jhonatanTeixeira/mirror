@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "common/logging.h"
 #include "video_core/frame_gen/lossless_dll.h"
 #include "video_core/renderer_vulkan/present/lsfg_shaders.h"
 #include "video_core/renderer_vulkan/present/util.h"
@@ -9,13 +10,18 @@
 namespace Vulkan {
 
 LsfgShaders::LsfgShaders(const Device& device) {
-    if (!device.IsVulkanMemoryModelSupported() || !device.HasNullDescriptor() ||
-        !device.IsFloat16Supported()) {
+    if (!device.IsVulkanMemoryModelSupported() || !device.IsFloat16Supported()) {
+        LOG_WARNING(Render_Vulkan,
+                    "Frame generation unavailable: vulkanMemoryModel={} shaderFloat16={}",
+                    device.IsVulkanMemoryModelSupported(), device.IsFloat16Supported());
         return;
     }
 
     VideoCore::FrameGen::ShaderModules code;
-    if (VideoCore::FrameGen::LoadShaderModules(code) != VideoCore::FrameGen::LosslessStatus::Ok) {
+    const auto status = VideoCore::FrameGen::LoadShaderModules(code);
+    if (status != VideoCore::FrameGen::LosslessStatus::Ok) {
+        LOG_WARNING(Render_Vulkan, "Frame generation unavailable: Lossless shaders status {}",
+                    static_cast<u32>(status));
         return;
     }
 

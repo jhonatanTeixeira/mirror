@@ -13,6 +13,7 @@
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
+#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -94,7 +95,8 @@ vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allo
 } // Anonymous namespace
 
 Buffer::Buffer(BufferCacheRuntime& runtime, VideoCommon::NullBufferParams null_params)
-    : VideoCommon::BufferBase(null_params), scheduler{&runtime.scheduler}, tracker{4096} {
+    : VideoCommon::BufferBase(null_params), scheduler{&runtime.scheduler}, tracker{4096},
+      pending_tracker{4096} {
     if (runtime.device.HasNullDescriptor()) {
         return;
     }
@@ -112,7 +114,7 @@ Buffer::Buffer(BufferCacheRuntime& runtime, DAddr cpu_addr_, u64 size_bytes_,
       scheduler{&runtime.scheduler},
       buffer{CreateBuffer(*device, runtime.memory_allocator, SizeBytes(),
                           runtime.SparseAlignmentFor(sparse_compatible_))},
-      tracker{SizeBytes()} {
+      tracker{SizeBytes()}, pending_tracker{SizeBytes()} {
     sparse_compatible = sparse_compatible_;
     if (runtime.device.HasDebuggingToolAttached()) {
         buffer.SetObjectNameEXT(std::format("Buffer {:#x}", CpuAddr()).c_str());
@@ -125,6 +127,15 @@ Buffer::Buffer(BufferCacheRuntime& runtime, DAddr cpu_addr_, u64 size_bytes_,
 void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
     tracker.Track(offset, size);
     last_usage_tick = scheduler->CurrentTick();
+    if (pending_tick != last_usage_tick) {
+        pending_tracker.Reset();
+        pending_tick = last_usage_tick;
+    }
+    pending_tracker.Track(offset, size);
+}
+
+bool Buffer::IsRegionUsedPending(u64 offset, u64 size) const noexcept {
+    return pending_tick == scheduler->CurrentTick() && pending_tracker.IsUsed(offset, size);
 }
 
 VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format) {
@@ -442,16 +453,29 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
     if (Settings::values.disable_buffer_reorder) {
         return false;
     }
-    const bool can_use_upload_cmdbuf =
-        std::ranges::all_of(copies, [&](const VideoCommon::BufferCopy& copy) {
-            return !buffer.IsRegionUsed(copy.dst_offset, copy.size);
-        });
-    return can_use_upload_cmdbuf;
+    bool used_in_flight = false;
+    for (const VideoCommon::BufferCopy& copy : copies) {
+        if (!buffer.IsRegionUsed(copy.dst_offset, copy.size)) {
+            continue;
+        }
+        if (buffer.IsRegionUsedPending(copy.dst_offset, copy.size)) {
+            GpuProf::NoteKey("upload blocked by pending use"); // GPUPROF
+            return false;
+        }
+        used_in_flight = true;
+    }
+    // Regions only read by submitted work can still be uploaded ahead of the pending commands,
+    // once the upload waits for that work.
+    upload_needs_war_barrier |= used_in_flight;
+    if (used_in_flight) {
+        GpuProf::NoteKey("upload reordered after in-flight use"); // GPUPROF
+    }
+    return true;
 }
 
 void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
-                                    bool can_reorder_upload) {
+                                    bool can_reorder_upload, std::source_location loc) {
     if (dst_buffer == VK_NULL_HANDLE || src_buffer == VK_NULL_HANDLE) {
         return;
     }
@@ -472,14 +496,45 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     boost::container::small_vector<VkBufferCopy, 8> vk_copies(copies.size());
     std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
     if (src_buffer == staging_pool.StreamBuf() && can_reorder_upload) {
-        scheduler.RecordWithUploadBuffer([src_buffer, dst_buffer, vk_copies](
+        // Submitted work may still read the destination, one barrier per command buffer orders it.
+        const u64 tick = scheduler.CurrentTick();
+        const bool war_barrier =
+            std::exchange(upload_needs_war_barrier, false) && upload_war_barrier_tick != tick;
+        if (war_barrier) {
+            upload_war_barrier_tick = tick;
+        }
+        scheduler.RecordWithUploadBuffer([src_buffer, dst_buffer, vk_copies, war_barrier](
                                              vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+            if (war_barrier) {
+                static constexpr VkMemoryBarrier SUBMITTED_TO_TRANSFER{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                };
+                upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                              SUBMITTED_TO_TRANSFER);
+            }
             upload_cmdbuf.CopyBuffer(src_buffer, dst_buffer, vk_copies);
         });
         return;
     }
+    upload_needs_war_barrier = false;
 
-    scheduler.RequestOutsideRenderPassOperationContext();
+    // GPUPROF
+    if (scheduler.IsRenderPassActive()) {
+        u64 bytes = 0;
+        for (const auto& c : copies) {
+            bytes += c.size;
+        }
+        const bool used = std::ranges::any_of(copies, [&](const auto& c) { return c.size > 0; });
+        GpuProf::NoteKey(std::format("copy n={} bytes~{} reorder={} line={}", copies.size(),
+                                     bytes <= 256 ? 256 : bytes <= 4096 ? 4096 : bytes <= 65536 ? 65536 : 1 << 30,
+                                     can_reorder_upload, loc.line()));
+        (void)used;
+    }
+    scheduler.RequestOutsideRenderPassOperationContext(loc); // GPUPROF
     scheduler.Record([src_buffer, dst_buffer, vk_copies, barrier](vk::CommandBuffer cmdbuf) {
         if (barrier) {
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,

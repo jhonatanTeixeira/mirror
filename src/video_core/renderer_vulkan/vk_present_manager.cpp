@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "common/logging.h"
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/lsfg_common.h"
 #endif
@@ -134,6 +135,12 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , use_present_thread{Settings::values.async_presentation.GetValue()}
 {
     SetImageCount();
+#ifdef HAS_LSFG
+    if (!storage_supported) {
+        LOG_WARNING(Render_Vulkan, "Frame generation unavailable: swapchain format {} lacks storage",
+                    static_cast<u32>(swapchain.GetImageFormat()));
+    }
+#endif
 
     auto& dld = device.GetLogical();
     cmdpool = dld.CreateCommandPool({
@@ -369,9 +376,10 @@ void PresentManager::SetImageCount() {
 #ifdef HAS_LSFG
     const size_t generations = Settings::FrameGenMaxGenerations();
     const size_t queued_composites = Settings::values.frame_gen_queue_target.GetValue() + 1;
-    image_count =
-        std::clamp<size_t>((generations + 1) * queued_composites, swapchain.GetImageCount(),
-                           MAX_FRAMES_IN_FLIGHT);
+    // The swapchain may report more images than MAX_FRAMES_IN_FLIGHT, so std::clamp can't be used.
+    image_count = std::min<size_t>(
+        std::max<size_t>((generations + 1) * queued_composites, swapchain.GetImageCount()),
+        MAX_FRAMES_IN_FLIGHT);
 #else
     image_count = std::min<size_t>(swapchain.GetImageCount(), MAX_FRAMES_IN_FLIGHT);
 #endif

@@ -110,6 +110,11 @@ public:
 
     [[nodiscard]] static VkDeviceSize BufferSize();
 
+    /// View bound in place of a missing image: a blank image when nullDescriptor is unsupported.
+    [[nodiscard]] VkImageView GetNullView();
+
+    void PrepareNullImage(vk::CommandBuffer cmdbuf);
+
 private:
     const Device* device{};
     MemoryAllocator* memory_allocator{};
@@ -117,6 +122,7 @@ private:
 
     std::map<u64, vk::Sampler> samplers;
     std::map<u64, vk::Buffer> buffers;
+    LsfgImage null_image;
 };
 
 class LsfgBarriers {
@@ -160,7 +166,7 @@ public:
 
     LsfgDescriptorWriter& AddSampler(VkSampler sampler);
     LsfgDescriptorWriter& AddSampledImage(const LsfgImage& image);
-    LsfgDescriptorWriter& AddSampledImage(const LsfgImage* image);
+    LsfgDescriptorWriter& AddSampledImage(const LsfgImage* image, VkImageView null_view);
     LsfgDescriptorWriter& AddStorageImage(const LsfgImage& image);
     LsfgDescriptorWriter& AddStorageView(VkImageView view);
     LsfgDescriptorWriter& AddUniformBuffer(VkBuffer buffer, VkDeviceSize size);

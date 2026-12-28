@@ -13,6 +13,7 @@
 #include <thread>
 #include <utility>
 #include <queue>
+#include <source_location> // GPUPROF
 
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -70,11 +71,47 @@ public:
 
     /// Requests the current execution context to be able to execute operations only allowed outside
     /// of a renderpass.
-    void RequestOutsideRenderPassOperationContext();
+    void RequestOutsideRenderPassOperationContext(std::source_location loc = std::source_location::current()); // GPUPROF
 
     /// Returns true when a render pass is currently active in the scheduler state.
     bool IsRenderPassActive() const {
         return state.renderpass != VK_NULL_HANDLE;
+    }
+
+    /// Defers a fragment barrier until a later draw depends on the work recorded before it.
+    void RequestFragmentBarrier() {
+        if (state.renderpass) {
+            pending_fragment_barrier = true;
+        }
+    }
+
+    /// Defers a full memory barrier to the end of the active render pass. Returns false when no
+    /// render pass is active and the caller has to record the barrier itself.
+    bool DeferMemoryBarrier() {
+        if (!state.renderpass) {
+            return false;
+        }
+        pending_fragment_barrier = true;
+        pending_memory_barrier = true;
+        return true;
+    }
+
+    /// Returns true when a fragment barrier is waiting to be resolved by the next draw.
+    bool HasPendingFragmentBarrier() const {
+        return pending_fragment_barrier;
+    }
+
+    /// Ends the render pass for a pending fragment barrier when the next draw depends on prior work.
+    void ResolveFragmentBarrier(bool depends_on_prior_work) {
+        if (pending_fragment_barrier && (depends_on_prior_work || renderpass_has_side_effects)) {
+            EndRenderPass();
+        }
+        pending_fragment_barrier = false;
+    }
+
+    /// Notes that a draw in the current render pass writes memory.
+    void MarkRenderPassSideEffects() {
+        renderpass_has_side_effects = true;
     }
 
     /// Update the pipeline to the current execution context.
@@ -291,7 +328,7 @@ private:
 
     void EndPendingOperations();
 
-    void EndRenderPass();
+    void EndRenderPass(std::source_location loc = std::source_location::current()); // GPUPROF
 
     void AcquireNewChunk();
 
@@ -314,6 +351,10 @@ private:
     State state;
 
     u32 num_renderpass_images = 0;
+    std::string gp_cur_name; // GPUPROF
+    bool pending_fragment_barrier = false;
+    bool pending_memory_barrier = false;
+    bool renderpass_has_side_effects = false;
     std::array<VkImage, 9> renderpass_images{};
     std::array<VkImageSubresourceRange, 9> renderpass_image_ranges{};
 

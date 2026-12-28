@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cmath>
 #include <format>
 #include <cstdint>
 
@@ -14,6 +16,7 @@
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_rcas_fp32_frag_spv.h"
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_vert_spv.h"
 #include "video_core/renderer_vulkan/present/fsr.h"
+#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -27,6 +30,17 @@ namespace Vulkan {
 using namespace FSR;
 
 using PushConstants = std::array<u32, 4 * 4>;
+
+namespace {
+// The intermediates only feed the final 8-bit presentation, and avoiding storage usage keeps
+// framebuffer compression available on tilers.
+constexpr VkFormat INTERMEDIATE_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr VkImageUsageFlags INTERMEDIATE_USAGE = VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                 VK_IMAGE_USAGE_SAMPLED_BIT |
+                                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+// FSR 1 is tuned for up to 2x; anything above is left to the bilinear window pass.
+constexpr f32 MAX_UPSCALE = 2.0f;
+} // Anonymous namespace
 
 FSR::FSR(const Device& device, MemoryAllocator& memory_allocator, size_t image_count, VkExtent2D extent)
     : m_memory_allocator{memory_allocator}
@@ -47,15 +61,16 @@ FSR::FSR(const Device& device, MemoryAllocator& memory_allocator, size_t image_c
 void FSR::CreateImages(const Device& device) {
     m_dynamic_images.resize(m_image_count);
     for (auto& images : m_dynamic_images) {
-        images.images[Easu] = CreateWrappedImage(m_memory_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT);
-        images.images[Rcas] = CreateWrappedImage(m_memory_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT);
-        images.image_views[Easu] = CreateWrappedImageView(device, images.images[Easu], VK_FORMAT_R16G16B16A16_SFLOAT);
-        images.image_views[Rcas] = CreateWrappedImageView(device, images.images[Rcas], VK_FORMAT_R16G16B16A16_SFLOAT);
+        images.images[Easu] = CreateWrappedImage(m_memory_allocator, m_extent, INTERMEDIATE_FORMAT, INTERMEDIATE_USAGE);
+        images.images[Rcas] = CreateWrappedImage(m_memory_allocator, m_extent, INTERMEDIATE_FORMAT, INTERMEDIATE_USAGE);
+        images.image_views[Easu] = CreateWrappedImageView(device, images.images[Easu], INTERMEDIATE_FORMAT);
+        images.image_views[Rcas] = CreateWrappedImageView(device, images.images[Rcas], INTERMEDIATE_FORMAT);
     }
 }
 
 void FSR::CreateRenderPasses(const Device& device) {
-    m_renderpass = CreateWrappedRenderPass(device, VK_FORMAT_R16G16B16A16_SFLOAT);
+    // Every pixel in the render area is overwritten, so the previous contents are not loaded.
+    m_renderpass = CreateWrappedRenderPass(device, INTERMEDIATE_FORMAT, VK_IMAGE_LAYOUT_UNDEFINED);
     for (auto& images : m_dynamic_images) {
         images.framebuffers[Easu] = CreateWrappedFramebuffer(device, m_renderpass, images.image_views[Easu], m_extent);
         images.framebuffers[Rcas] = CreateWrappedFramebuffer(device, m_renderpass, images.image_views[Rcas], m_extent);
@@ -164,12 +179,30 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
 
     const f32 input_image_width = static_cast<f32>(input_image_extent.width);
     const f32 input_image_height = static_cast<f32>(input_image_extent.height);
-    const f32 output_image_width = static_cast<f32>(extent.width);
-    const f32 output_image_height = static_cast<f32>(extent.height);
     const f32 viewport_width = (crop_rect.right - crop_rect.left) * input_image_width;
     const f32 viewport_x = crop_rect.left * input_image_width;
     const f32 viewport_height = (crop_rect.bottom - crop_rect.top) * input_image_height;
     const f32 viewport_y = crop_rect.top * input_image_height;
+
+    const VkExtent2D output_extent{
+        .width = std::clamp(static_cast<u32>(std::ceil(viewport_width * MAX_UPSCALE)), 1U,
+                            extent.width),
+        .height = std::clamp(static_cast<u32>(std::ceil(viewport_height * MAX_UPSCALE)), 1U,
+                             extent.height),
+    };
+    const f32 output_image_width = static_cast<f32>(output_extent.width);
+    const f32 output_image_height = static_cast<f32>(output_extent.height);
+    // Margins keep the texels next to the output valid for RCAS and the bilinear window pass.
+    const VkExtent2D easu_extent{
+        .width = (std::min)(output_extent.width + 2, extent.width),
+        .height = (std::min)(output_extent.height + 2, extent.height),
+    };
+    const VkExtent2D rcas_extent{
+        .width = (std::min)(output_extent.width + 1, extent.width),
+        .height = (std::min)(output_extent.height + 1, extent.height),
+    };
+    m_output_crop = {0.0f, 0.0f, output_image_width / static_cast<f32>(extent.width),
+                     output_image_height / static_cast<f32>(extent.height)};
 
     PushConstants easu_con{};
     PushConstants rcas_con{};
@@ -187,9 +220,10 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
 
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         TransitionImageLayout(cmdbuf, source_image, VK_IMAGE_LAYOUT_GENERAL);
         TransitionImageLayout(cmdbuf, easu_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, renderpass, easu_framebuffer, extent);
+        BeginRenderPass(cmdbuf, renderpass, easu_framebuffer, easu_extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, easu_pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0,
                                   easu_descriptor_set, {});
@@ -199,7 +233,7 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
 
         TransitionImageLayout(cmdbuf, easu_image, VK_IMAGE_LAYOUT_GENERAL);
         TransitionImageLayout(cmdbuf, rcas_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, renderpass, rcas_framebuffer, extent);
+        BeginRenderPass(cmdbuf, renderpass, rcas_framebuffer, rcas_extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, rcas_pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout, 0,
                                   rcas_descriptor_set, {});
@@ -208,6 +242,7 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
         cmdbuf.EndRenderPass();
 
         TransitionImageLayout(cmdbuf, rcas_image, VK_IMAGE_LAYOUT_GENERAL);
+        GpuProf::End(cmdbuf, prof, GpuProf::Fsr); // GPUPROF
     });
 
     return *images.image_views[Rcas];

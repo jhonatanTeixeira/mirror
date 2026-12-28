@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <source_location> // GPUPROF
 #include <limits>
 
 #include <boost/container/small_vector.hpp>
@@ -62,6 +63,9 @@ public:
         return tracker.IsUsed(offset, size);
     }
 
+    /// Returns true when the region is used by commands that have not been submitted yet.
+    [[nodiscard]] bool IsRegionUsedPending(u64 offset, u64 size) const noexcept;
+
     void MarkUsage(u64 offset, u64 size) noexcept;
 
     void ResetUsageTracking() noexcept {
@@ -89,8 +93,10 @@ private:
     vk::Buffer buffer;
     std::vector<BufferView> views;
     VideoCommon::UsageTracker tracker;
+    VideoCommon::UsageTracker pending_tracker;
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
+    u64 pending_tick{};
     bool is_null{};
     bool sparse_compatible{};
 };
@@ -143,7 +149,8 @@ public:
 
     void CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
-                    bool can_reorder_upload = false);
+                    bool can_reorder_upload = false,
+                    std::source_location loc = std::source_location::current()); // GPUPROF
 
     void PostCopyBarrier();
 
@@ -285,6 +292,8 @@ private:
     VkDeviceSize multi_range_total{};
     std::vector<Shader::Backend::SPIRV::StorageBufferAddress> storage_buffer_addresses;
     bool has_large_storage_buffer{};
+    bool upload_needs_war_barrier{};
+    u64 upload_war_barrier_tick{};
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();

@@ -662,6 +662,7 @@ void RasterizerVulkan::DrawTexture() {
     std::scoped_lock l{texture_cache.mutex};
     texture_cache.SynchronizeDescriptors(false);
     texture_cache.UpdateRenderTargets(false);
+    scheduler.ResolveFragmentBarrier(true);
 
     UpdateDynamicStates();
 
@@ -1208,25 +1209,31 @@ void RasterizerVulkan::WaitForIdle() {
 
     query_cache.NotifyWFI();
 
-    scheduler.RequestOutsideRenderPassOperationContext();
-    // A pipeline barrier whose memory dependency makes every earlier write visible to every later
-    // read and write. (The event pair this replaces waited into TOP_OF_PIPE, which carries no memory
-    // dependency, and its event was never reset, so every wait after the first passed at once.)
-    scheduler.Record([flags](vk::CommandBuffer cmdbuf) {
-        static constexpr VkMemoryBarrier WRITES_TO_ALL{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-        };
-        cmdbuf.PipelineBarrier(flags, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, WRITES_TO_ALL);
-    });
+    // Inside a render pass the barrier waits for the pass to end, which happens before any work
+    // that is not a draw independent of the prior work.
+    if (!scheduler.DeferMemoryBarrier()) {
+        scheduler.RequestOutsideRenderPassOperationContext();
+        // A pipeline barrier whose memory dependency makes every earlier write visible to every
+        // later read and write. (The event pair this replaces waited into TOP_OF_PIPE, which
+        // carries no memory dependency, and its event was never reset, so every wait after the
+        // first passed at once.)
+        scheduler.Record([flags](vk::CommandBuffer cmdbuf) {
+            static constexpr VkMemoryBarrier WRITES_TO_ALL{
+                .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+            };
+            cmdbuf.PipelineBarrier(flags, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, WRITES_TO_ALL);
+        });
+    }
     fence_manager.SignalOrdering();
 }
 
 void RasterizerVulkan::FragmentBarrier() {
-    // We already put barriers when a render pass finishes
-    scheduler.RequestOutsideRenderPassOperationContext();
+    // Ending the render pass emits the barrier, but on tilers that costs a full attachment
+    // store and reload, so it is deferred until a draw depends on the prior work.
+    scheduler.RequestFragmentBarrier();
 }
 
 void RasterizerVulkan::TiledCacheBarrier() {

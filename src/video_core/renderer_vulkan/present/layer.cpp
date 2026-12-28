@@ -140,7 +140,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
 
     if (auto* fsr = std::get_if<FSR>(&sr_filter)) {
         source_image_view = fsr->Draw(device, scheduler, image_index, source_image, source_image_view, render_extent, crop_rect);
-        crop_rect = {0, 0, 1, 1};
+        crop_rect = fsr->OutputCrop();
     } else if (auto* sgsr = std::get_if<SGSR>(&sr_filter)) {
         if (!is_applet) {
             source_image_view = sgsr->Draw(device, scheduler, image_index, source_image,

@@ -38,6 +38,7 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -218,6 +219,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         render_window.OnFrameDisplayed();
     };
 
+    ++GpuProf::S().frames; // GPUPROF
     RenderAppletCaptureLayer(framebuffers);
 
     if (!render_window.IsShown()) {

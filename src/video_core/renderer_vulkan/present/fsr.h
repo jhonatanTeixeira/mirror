@@ -23,6 +23,11 @@ public:
                      VkImageView source_image_view, VkExtent2D input_image_extent,
                      const Common::Rectangle<f32>& crop_rect);
 
+    /// Region of the returned image written by the last Draw, in normalized coordinates.
+    [[nodiscard]] const Common::Rectangle<f32>& OutputCrop() const noexcept {
+        return m_output_crop;
+    }
+
 private:
     void CreateImages(const Device& device);
     void CreateRenderPasses(const Device& device);
@@ -65,6 +70,7 @@ private:
         std::array<vk::Framebuffer, MaxFsrStage> framebuffers;
     };
     std::vector<Images> m_dynamic_images;
+    Common::Rectangle<f32> m_output_crop{0.0f, 0.0f, 1.0f, 1.0f};
     bool m_images_ready{};
 };
 

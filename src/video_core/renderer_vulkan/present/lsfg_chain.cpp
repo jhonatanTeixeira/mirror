@@ -69,6 +69,7 @@ LsfgChain::LsfgChain(const Device& device, MemoryAllocator& memory_allocator,
 }
 
 void LsfgChain::DispatchShared(vk::CommandBuffer cmdbuf, u64 frame_count) {
+    resources.PrepareNullImage(cmdbuf);
     mipmaps.Dispatch(cmdbuf, frame_count);
 
     for (size_t stage = 0; stage < LSFG_ALPHA_STAGES; ++stage) {

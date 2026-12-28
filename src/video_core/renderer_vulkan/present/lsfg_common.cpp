@@ -195,6 +195,55 @@ VkBuffer LsfgResources::GetBuffer(f32 timestamp, bool first_iter, bool first_ite
     return *entry->second;
 }
 
+VkImageView LsfgResources::GetNullView() {
+    if (device->HasNullDescriptor()) {
+        return VK_NULL_HANDLE;
+    }
+    if (null_image.Handle() == VK_NULL_HANDLE) {
+        null_image = LsfgImage(*device, *memory_allocator, VkExtent2D{1, 1});
+    }
+    return null_image.View();
+}
+
+void LsfgResources::PrepareNullImage(vk::CommandBuffer cmdbuf) {
+    if (null_image.Handle() == VK_NULL_HANDLE ||
+        null_image.Layout() != VK_IMAGE_LAYOUT_UNDEFINED) {
+        return;
+    }
+    constexpr VkImageSubresourceRange range{
+        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = 1,
+    };
+    const auto make_barrier = [&](VkAccessFlags src_access, VkAccessFlags dst_access,
+                                  VkImageLayout old_layout) {
+        return VkImageMemoryBarrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = src_access,
+            .dstAccessMask = dst_access,
+            .oldLayout = old_layout,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = null_image.Handle(),
+            .subresourceRange = range,
+        };
+    };
+    // Match nullDescriptor semantics: reads return zero.
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                           make_barrier(0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                        VK_IMAGE_LAYOUT_UNDEFINED));
+    cmdbuf.ClearColorImage(null_image.Handle(), VK_IMAGE_LAYOUT_GENERAL, VkClearColorValue{},
+                           range);
+    cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                           make_barrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                        VK_IMAGE_LAYOUT_GENERAL));
+    null_image.SetLayout(VK_IMAGE_LAYOUT_GENERAL);
+}
+
 void LsfgBarriers::Build() {
     if (barriers.empty()) {
         return;
@@ -235,9 +284,10 @@ LsfgDescriptorWriter& LsfgDescriptorWriter::AddSampledImage(const LsfgImage& ima
     return PushImage(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_NULL_HANDLE, image.View());
 }
 
-LsfgDescriptorWriter& LsfgDescriptorWriter::AddSampledImage(const LsfgImage* image) {
+LsfgDescriptorWriter& LsfgDescriptorWriter::AddSampledImage(const LsfgImage* image,
+                                                             VkImageView null_view) {
     return PushImage(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_NULL_HANDLE,
-                     image == nullptr ? VK_NULL_HANDLE : image->View());
+                     image == nullptr ? null_view : image->View());
 }
 
 LsfgDescriptorWriter& LsfgDescriptorWriter::AddStorageImage(const LsfgImage& image) {

@@ -231,6 +231,7 @@ private:
     DescriptorBufferLayout descriptor_buffer_layout;
     std::vector<DescriptorUpdateEntry> last_descriptor_payload;
     bool has_side_effects{false};
+    bool reads_storage{false};
     bool uses_pointer_windows{false};
     std::array<u32, Shader::Backend::SPIRV::NUM_POINTER_WINDOW_WORDS * Shader::NUM_POINTER_WINDOWS>
         pointer_window_words{};
