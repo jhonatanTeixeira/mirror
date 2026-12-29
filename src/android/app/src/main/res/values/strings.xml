@@ -648,6 +648,8 @@
     <string name="skip_cpu_inner_invalidation_description">Skips certain CPU-side cache invalidations during memory updates, reducing CPU usage and improving it\'s performance. This may cause glitches or crashes on some games.</string>
     <string name="fix_bloom_effects">Fix Bloom Effects</string>
     <string name="fix_bloom_effects_description">Removes bloom in Burnout.</string>
+    <string name="tile_fragment_barriers">Keep shader-blended draws in one pass</string>
+    <string name="tile_fragment_barriers_description">Orders draws that blend in the shader without splitting the render pass on mobile GPUs. Speeds up UI heavy games like Final Fantasy Tactics. Disable if a game shows broken UI.</string>
     <string name="emulate_bgr565">Emulate BGR565</string>
     <string name="emulate_bgr565_description">Fixes problems with inverted colors in games or strange artifacts or strange shadows.</string>
     <string name="rescale_hack">Enable Legacy Rescale Pass</string>

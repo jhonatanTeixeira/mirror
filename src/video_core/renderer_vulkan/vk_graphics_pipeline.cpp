@@ -280,9 +280,19 @@ GraphicsPipeline::GraphicsPipeline(
                                                 [](const auto& d) { return d.is_written; }) ||
                             std::ranges::any_of(info->image_descriptors,
                                                 [](const auto& d) { return d.is_written; });
-        reads_storage |= info->uses_global_memory || !info->storage_buffers_descriptors.empty() ||
-                         !info->image_buffer_descriptors.empty() ||
-                         !info->image_descriptors.empty();
+        const bool stage_reads_storage = info->uses_global_memory ||
+                                         !info->storage_buffers_descriptors.empty() ||
+                                         !info->image_buffer_descriptors.empty() ||
+                                         !info->image_descriptors.empty();
+        reads_storage |= stage_reads_storage;
+        if (stage != NUM_STAGES - 1) {
+            pre_fragment_reads_storage |= stage_reads_storage;
+        }
+        writes_buffers |= info->stores_global_memory ||
+                          std::ranges::any_of(info->storage_buffers_descriptors,
+                                              [](const auto& d) { return d.is_written; }) ||
+                          std::ranges::any_of(info->image_buffer_descriptors,
+                                              [](const auto& d) { return d.is_written; });
         uses_pointer_windows |= info->uses_pointer_windows;
         stage_infos[stage] = *info;
         enabled_uniform_buffer_masks[stage] = info->constant_buffer_mask;
@@ -617,18 +627,29 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     texture_cache.UpdateRenderTargets(false);
     texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
                                                                                  views.size()});
+    const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
     if (scheduler.HasPendingFragmentBarrier()) {
-        scheduler.ResolveFragmentBarrier(
-            has_side_effects || reads_storage ||
-            texture_cache.SamplesRenderTarget(
-                std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()}));
+        const bool depends_on_prior_work =
+            has_side_effects || reads_storage || texture_cache.SamplesRenderTarget(view_span);
+        if (scheduler.FragmentBarrierDependsOnPass(depends_on_prior_work) &&
+            CanBarrierInRenderPass(view_span)) {
+            scheduler.FragmentBarrierInRenderPass();
+        } else {
+            scheduler.ResolveFragmentBarrier(depends_on_prior_work);
+        }
     }
     if (IsBuilt() && !pipeline) {
         return false;
     }
     const bool configured = ConfigureDraw(rescaling, render_area);
-    if (has_side_effects) {
+    // Transform feedback writes buffers that later draws of the same pass may read
+    if (has_side_effects || regs.transform_feedback_enabled != 0) {
         scheduler.MarkRenderPassSideEffects();
+    }
+    if (writes_buffers || regs.transform_feedback_enabled != 0) {
+        scheduler.MarkRenderPassBufferWrites();
+    } else if (has_side_effects) {
+        MarkRenderPassStorageImages(view_span);
     }
     return configured;
 }
@@ -781,6 +802,61 @@ VkExtent2D GraphicsPipeline::AttachmentlessRenderArea(const Framebuffer* framebu
         .width = bound(viewport.translate_x, viewport.scale_x, area.width),
         .height = bound(viewport.translate_y, viewport.scale_y, area.height),
     };
+}
+
+template <typename Func>
+static void ForEachImageView(const std::array<Shader::Info, 5>& stage_infos,
+                             std::span<const VideoCommon::ImageViewInOut> views, Func&& func) {
+    // Views are laid out per stage as texture buffers, image buffers, textures and images
+    size_t index = 0;
+    for (const Shader::Info& info : stage_infos) {
+        index += Shader::NumDescriptors(info.texture_buffer_descriptors);
+        index += Shader::NumDescriptors(info.image_buffer_descriptors);
+        for (const auto& desc : info.texture_descriptors) {
+            for (u32 i = 0; i < desc.count && index < views.size(); ++i) {
+                func(views[index++], false, false);
+            }
+        }
+        for (const auto& desc : info.image_descriptors) {
+            for (u32 i = 0; i < desc.count && index < views.size(); ++i) {
+                func(views[index++], true, desc.is_written);
+            }
+        }
+    }
+}
+
+bool GraphicsPipeline::CanBarrierInRenderPass(
+    std::span<const VideoCommon::ImageViewInOut> views) const {
+    // A barrier inside the pass only orders accesses to the same pixel. Storage-blended UI fits
+    // that, while splitting the pass costs tilers a flush of every tile.
+    if (!device.IsTiler() || !Settings::values.tile_fragment_barriers.GetValue() ||
+        writes_buffers || pre_fragment_reads_storage || !scheduler.CanBarrierInRenderPass()) {
+        return false;
+    }
+    bool samples_written_image = false;
+    ForEachImageView(stage_infos, views, [&](const VideoCommon::ImageViewInOut& view, bool is_image, bool) {
+        if (is_image || !view.id || samples_written_image) {
+            return;
+        }
+        const ImageView& image_view = texture_cache.GetImageView(view.id);
+        samples_written_image = image_view.image_id &&
+                                scheduler.RenderPassWritesStorageImage(image_view.ImageHandle());
+    });
+    return !samples_written_image;
+}
+
+void GraphicsPipeline::MarkRenderPassStorageImages(
+    std::span<const VideoCommon::ImageViewInOut> views) {
+    ForEachImageView(stage_infos, views,
+                     [&](const VideoCommon::ImageViewInOut& view, bool is_image, bool is_written) {
+                         if (!is_image || !is_written || !view.id) {
+                             return;
+                         }
+                         const ImageView& image_view = texture_cache.GetImageView(view.id);
+                         if (image_view.image_id) {
+                             scheduler.MarkRenderPassStorageImage(image_view.ImageHandle());
+                         }
+                     });
 }
 
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,

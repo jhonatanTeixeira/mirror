@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -114,6 +116,32 @@ public:
     /// Notes that a draw in the current render pass writes memory.
     void MarkRenderPassSideEffects() {
         renderpass_has_side_effects = true;
+    }
+
+    /// True when a pending fragment barrier orders prior work of the render pass.
+    bool FragmentBarrierDependsOnPass(bool depends_on_prior_work) const {
+        return pending_fragment_barrier && (depends_on_prior_work || renderpass_has_side_effects);
+    }
+
+    /// True when the active render pass has no attachments and only wrote storage images, so a
+    /// fragment barrier inside it orders everything a same-pixel access depends on.
+    bool CanBarrierInRenderPass() const {
+        return state.renderpass && num_renderpass_images == 0 && !renderpass_writes_buffers;
+    }
+
+    /// Emits a pending fragment barrier inside the active render pass.
+    void FragmentBarrierInRenderPass();
+
+    void MarkRenderPassBufferWrites() {
+        renderpass_writes_buffers = true;
+    }
+
+    void MarkRenderPassStorageImage(VkImage image);
+
+    bool RenderPassWritesStorageImage(VkImage image) const {
+        return std::find(renderpass_storage_images.begin(),
+                         renderpass_storage_images.begin() + num_renderpass_storage_images,
+                         image) != renderpass_storage_images.begin() + num_renderpass_storage_images;
     }
 
     /// Update the pipeline to the current execution context.
@@ -359,6 +387,9 @@ private:
     bool pending_fragment_barrier = false;
     bool pending_memory_barrier = false;
     bool renderpass_has_side_effects = false;
+    bool renderpass_writes_buffers = false;
+    std::array<VkImage, 8> renderpass_storage_images{};
+    size_t num_renderpass_storage_images = 0;
     std::array<VkImage, 9> renderpass_images{};
     std::array<VkImageSubresourceRange, 9> renderpass_image_ranges{};
 

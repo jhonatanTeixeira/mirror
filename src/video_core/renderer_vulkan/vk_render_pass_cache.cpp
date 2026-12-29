@@ -230,16 +230,21 @@ VkRenderPass RenderPassCache::Get(const RenderPassKey& key) {
         .preserveAttachmentCount = 0,
         .pPreserveAttachments = nullptr,
     };
+    // Passes without attachments also allow fragment storage barriers inside them
+    const bool is_attachmentless = num_attachments == 0 && !has_depth;
+    const VkPipelineStageFlags storage_stage =
+        is_attachmentless ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0;
+    const VkAccessFlags storage_access = is_attachmentless ? VK_ACCESS_SHADER_WRITE_BIT : 0;
     const VkSubpassDependency dependency{
             .srcSubpass = 0,  // Current subpass
             .dstSubpass = 0,  // Same subpass (self-dependency)
             .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | storage_stage,
             .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | storage_access,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | storage_access,
             .dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT
     };
 

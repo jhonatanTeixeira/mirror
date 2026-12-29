@@ -873,6 +873,13 @@ abstract class SettingsItem(
             )
             put(
                 SwitchSetting(
+                    BooleanSetting.TILE_FRAGMENT_BARRIERS,
+                    titleId = R.string.tile_fragment_barriers,
+                    descriptionId = R.string.tile_fragment_barriers_description
+                )
+            )
+            put(
+                SwitchSetting(
                     BooleanSetting.RESCALE_HACK,
                     titleId = R.string.rescale_hack,
                     descriptionId = R.string.rescale_hack_description

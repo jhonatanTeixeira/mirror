@@ -189,6 +189,10 @@ private:
 
     VkExtent2D AttachmentlessRenderArea(const Framebuffer* framebuffer) const;
 
+    bool CanBarrierInRenderPass(std::span<const VideoCommon::ImageViewInOut> views) const;
+
+    void MarkRenderPassStorageImages(std::span<const VideoCommon::ImageViewInOut> views);
+
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are);
 
@@ -225,6 +229,8 @@ private:
     bool uses_attribute_handle{};
     bool fragment_has_color0_output{};
     bool viewport_bounds_fragments{};
+    bool writes_buffers{};
+    bool pre_fragment_reads_storage{};
 
     vk::DescriptorSetLayout descriptor_set_layout;
     DescriptorAllocator descriptor_allocator;

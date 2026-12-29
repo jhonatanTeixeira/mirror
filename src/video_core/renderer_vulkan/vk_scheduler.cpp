@@ -149,6 +149,8 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
     num_renderpass_images = framebuffer->NumImages();
     pending_fragment_barrier = false;
     renderpass_has_side_effects = false;
+    renderpass_writes_buffers = false;
+    num_renderpass_storage_images = 0;
     renderpass_images = framebuffer->Images();
     renderpass_image_ranges = framebuffer->ImageRanges();
     framebuffer->MarkResolveShadowsUpToDate();
@@ -259,6 +261,33 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer, VkExtent2D ren
     }
     EndRenderPass();
     BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0, render_area);
+}
+
+void Scheduler::FragmentBarrierInRenderPass() {
+    pending_fragment_barrier = false;
+    Record([](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier STORAGE_BARRIER{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT,
+                               STORAGE_BARRIER);
+    });
+}
+
+void Scheduler::MarkRenderPassStorageImage(VkImage image) {
+    if (RenderPassWritesStorageImage(image)) {
+        return;
+    }
+    if (num_renderpass_storage_images == renderpass_storage_images.size()) {
+        // Too many to track, so no later barrier is kept inside this pass
+        renderpass_writes_buffers = true;
+        return;
+    }
+    renderpass_storage_images[num_renderpass_storage_images++] = image;
 }
 
 void Scheduler::RequestOutsideRenderPassOperationContext() {
@@ -537,6 +566,8 @@ void Scheduler::EndRenderPass()
         num_renderpass_images = 0;
         pending_fragment_barrier = false;
         renderpass_has_side_effects = false;
+        renderpass_writes_buffers = false;
+        num_renderpass_storage_images = 0;
     }
 
 

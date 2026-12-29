@@ -309,6 +309,9 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Enables access to previous buffer states.\nThis option may improve rendering "
               "quality and performance consistency in some games."));
     INSERT(Settings, fix_bloom_effects, tr("Fix bloom effects"), tr("Removes bloom in Burnout."));
+    INSERT(Settings, tile_fragment_barriers, tr("Keep shader-blended draws in one pass"),
+           tr("Orders draws that blend in the shader without splitting the render pass on mobile "
+              "GPUs.\nDisable if a game shows broken UI."));
 
     // Renderer (Extensions)
     INSERT(Settings, dyna_state, tr("Extended Dynamic State"),
