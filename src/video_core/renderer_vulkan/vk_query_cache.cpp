@@ -219,6 +219,10 @@ public:
         return !pending_sync.empty();
     }
 
+    bool HasPendingWrites() const override {
+        return !sync_values_stash.empty();
+    }
+
     void SyncWrites() override {
         if (sync_values_stash.empty()) {
             return;

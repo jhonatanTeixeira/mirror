@@ -388,6 +388,13 @@ void QueryCacheBase<Traits>::NotifyWFI() {
     }
 
     impl->ForEachStreamer([](StreamerInterface* streamer) { streamer->PresyncWrites(); });
+    // Some drivers drop the pending writes in PresyncWrites: don't break the render pass then
+    bool has_writes = false;
+    impl->ForEachStreamer(
+        [&has_writes](StreamerInterface* streamer) { has_writes |= streamer->HasPendingWrites(); });
+    if (!has_writes) {
+        return;
+    }
     impl->runtime.Barriers(true);
     impl->ForEachStreamer([](StreamerInterface* streamer) { streamer->SyncWrites(); });
     impl->runtime.Barriers(false);

@@ -16,7 +16,6 @@
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_rcas_fp32_frag_spv.h"
 #include "video_core/host_shaders/vulkan_fidelityfx_fsr_vert_spv.h"
 #include "video_core/renderer_vulkan/present/fsr.h"
-#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -184,11 +183,14 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
     const f32 viewport_height = (crop_rect.bottom - crop_rect.top) * input_image_height;
     const f32 viewport_y = crop_rect.top * input_image_height;
 
+    // Flipped crops have negative sizes, clamp before converting to unsigned
+    const auto upscaled_size = [](f32 size, u32 limit) {
+        const f32 upscaled = std::ceil(std::abs(size) * MAX_UPSCALE);
+        return static_cast<u32>(std::clamp(upscaled, 1.0f, static_cast<f32>(limit)));
+    };
     const VkExtent2D output_extent{
-        .width = std::clamp(static_cast<u32>(std::ceil(viewport_width * MAX_UPSCALE)), 1U,
-                            extent.width),
-        .height = std::clamp(static_cast<u32>(std::ceil(viewport_height * MAX_UPSCALE)), 1U,
-                             extent.height),
+        .width = upscaled_size(viewport_width, extent.width),
+        .height = upscaled_size(viewport_height, extent.height),
     };
     const f32 output_image_width = static_cast<f32>(output_extent.width);
     const f32 output_image_height = static_cast<f32>(output_extent.height);
@@ -220,7 +222,6 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
 
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
-        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         TransitionImageLayout(cmdbuf, source_image, VK_IMAGE_LAYOUT_GENERAL);
         TransitionImageLayout(cmdbuf, easu_image, VK_IMAGE_LAYOUT_GENERAL);
         BeginRenderPass(cmdbuf, renderpass, easu_framebuffer, easu_extent);
@@ -242,7 +243,6 @@ VkImageView FSR::Draw(const Device& device, Scheduler& scheduler, size_t image_i
         cmdbuf.EndRenderPass();
 
         TransitionImageLayout(cmdbuf, rcas_image, VK_IMAGE_LAYOUT_GENERAL);
-        GpuProf::End(cmdbuf, prof, GpuProf::Fsr); // GPUPROF
     });
 
     return *images.image_views[Rcas];

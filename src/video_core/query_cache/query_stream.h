@@ -49,6 +49,11 @@ public:
         /* Do Nothing */
     }
 
+    // Whether SyncWrites has anything to write once PresyncWrites ran
+    virtual bool HasPendingWrites() const {
+        return HasPendingSync();
+    }
+
     virtual void SyncWrites() {
         /* Do Nothing */
     }

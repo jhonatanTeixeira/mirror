@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -36,6 +37,10 @@ struct Frame {
     vk::Semaphore render_ready;
     vk::Fence present_done;
     bool storage_capable{};
+    // Place among the frames shown for one game frame, which are spread over its interval
+    u32 pace_slot{};
+    u32 pace_slots{1};
+    std::chrono::steady_clock::time_point queued_at;
 };
 
 class PresentManager {
@@ -73,6 +78,9 @@ public:
 private:
     void PresentThread(std::stop_token token);
 
+    /// When the frame at the front of the queue should be presented
+    [[nodiscard]] std::chrono::steady_clock::time_point PaceFrame(const Frame& frame);
+
     void CopyToSwapchain(Frame* frame);
 
     void CopyToSwapchainImpl(Frame* frame);
@@ -91,6 +99,8 @@ private:
     Scheduler& scheduler;
     Swapchain& swapchain;
     vk::SurfaceKHR& surface;
+    // Native window the surface was created from
+    void* surface_window{};
     vk::CommandPool cmdpool;
     std::vector<Frame> frames;
     boost::container::deque<Frame*> present_queue;
@@ -107,6 +117,9 @@ private:
     std::atomic<std::size_t> image_count{};
     std::atomic<std::size_t> swapchain_image_count{};
     std::atomic<VkFormat> swapchain_image_format{};
+    std::chrono::steady_clock::time_point last_group_queued;
+    std::chrono::steady_clock::time_point group_ready;
+    f32 group_interval{};
 };
 
 } // namespace Vulkan

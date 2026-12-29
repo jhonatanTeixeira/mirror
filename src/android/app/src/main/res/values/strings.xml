@@ -383,6 +383,9 @@
     <string name="frame_gen_target_rate_60">60 FPS</string>
     <string name="frame_gen_target_rate_90">90 FPS</string>
     <string name="frame_gen_target_rate_120">120 FPS</string>
+    <string name="frame_gen_generated_rate">Generated frames per second</string>
+    <string name="frame_gen_generated_rate_description">The most frames generation may add each second, spread over the game\'s own frames. Lower values save GPU time and heat.</string>
+    <string name="frame_gen_generated_rate_quick_description">Most frames generated each second.</string>
     <string name="frame_gen_on">On</string>
     <string name="frame_gen_off">Off</string>
     <string name="frame_gen_fixed">Fixed</string>

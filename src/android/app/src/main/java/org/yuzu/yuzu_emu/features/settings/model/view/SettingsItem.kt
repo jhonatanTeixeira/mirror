@@ -121,6 +121,7 @@ abstract class SettingsItem(
             BooleanSetting.RENDERER_FRAME_GEN.key,
             IntSetting.RENDERER_FRAME_GEN_MULTIPLIER.key,
             IntSetting.RENDERER_FRAME_GEN_TARGET_RATE.key,
+            IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE.key,
             IntSetting.RENDERER_FRAME_GEN_QUEUE_TARGET.key,
             BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO.key,
             IntSetting.RENDERER_FRAME_GEN_FLOW_SCALE.key
@@ -673,6 +674,16 @@ abstract class SettingsItem(
                     descriptionId = R.string.frame_gen_target_rate_description,
                     choicesId = R.array.frameGenTargetRateNames,
                     valuesId = R.array.frameGenTargetRateValues
+                )
+            )
+            put(
+                SliderSetting(
+                    IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE,
+                    titleId = R.string.frame_gen_generated_rate,
+                    descriptionId = R.string.frame_gen_generated_rate_description,
+                    min = 1,
+                    max = 60,
+                    units = " FPS"
                 )
             )
             put(

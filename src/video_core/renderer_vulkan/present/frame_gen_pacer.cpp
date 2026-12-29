@@ -5,7 +5,6 @@
 #include <cmath>
 #include <utility>
 
-#include "common/logging.h" // GPUPROF
 #include "video_core/renderer_vulkan/present/frame_gen_pacer.h"
 
 import common.settings;
@@ -49,6 +48,13 @@ constexpr auto DOWN_PROBE_INTERVAL = std::chrono::seconds(10);
     default:
         return std::chrono::seconds(60);
     }
+}
+
+// Frames per second shown with this many generations per game frame, within the generation cap
+[[nodiscard]] f32 OutputRate(f32 base_rate, size_t generations, f32 target_rate,
+                             f32 generated_rate) {
+    const f32 generated = std::min(base_rate * static_cast<f32>(generations), generated_rate);
+    return std::min(target_rate, base_rate + generated);
 }
 
 } // Anonymous namespace
@@ -100,6 +106,18 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
                                   (interval_seconds - smoothed_interval) * INTERVAL_SMOOTHING
                             : interval_seconds;
 
+    // Generations are paid from a per-second allowance, so they never exceed the chosen rate
+    const f32 generated_rate = static_cast<f32>(Settings::values.frame_gen_generated_rate.GetValue());
+    generated_credit =
+        std::min(generated_credit + generated_rate * interval_seconds, static_cast<f32>(ceiling));
+    const auto afford = [this](size_t wanted) {
+        const size_t affordable =
+            static_cast<size_t>(std::floor(generated_credit + CREDIT_EPSILON));
+        const size_t granted = std::min(wanted, affordable);
+        generated_credit = std::max(generated_credit - static_cast<f32>(granted), 0.0f);
+        return granted;
+    };
+
     if (previous_generations == 0) {
         const f32 measured = 1.0f / smoothed_interval;
         unloaded_base_rate =
@@ -118,11 +136,11 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
     if (target_rate == 0.0f) {
         limit = std::min(Settings::FrameGenGenerations(), ceiling);
         output_credit = 0.0f;
-        issued_generations = limit;
-        return {.generations = limit, .warm = limit > 0};
+        issued_generations = afford(limit);
+        return {.generations = issued_generations, .warm = limit > 0};
     }
 
-    UpdateLimit(now, 1.0f / smoothed_interval, target_rate, ceiling);
+    UpdateLimit(now, 1.0f / smoothed_interval, target_rate, generated_rate, ceiling);
 
     const size_t allowed = std::min(limit, ceiling);
     const f32 desired_outputs = smoothed_interval * target_rate;
@@ -134,12 +152,13 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
     output_credit += desired_outputs;
     const size_t outputs =
         std::max<size_t>(1, static_cast<size_t>(std::floor(output_credit + CREDIT_EPSILON)));
-    const size_t generations = std::min(outputs - 1, allowed);
+    const size_t wanted = std::min(outputs - 1, allowed);
+    const size_t generations = afford(wanted);
 
     output_credit -= static_cast<f32>(generations + 1);
     if (output_credit < 0.0f) {
         output_credit = 0.0f;
-    } else if (generations == allowed && output_credit >= 1.0f) {
+    } else if ((generations == allowed || generations < wanted) && output_credit >= 1.0f) {
         output_credit = std::fmod(output_credit, 1.0f);
     }
 
@@ -148,7 +167,7 @@ FrameGenPlan FrameGenPacer::Plan(size_t capacity) {
 }
 
 void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target_rate,
-                                size_t ceiling) {
+                                f32 generated_rate, size_t ceiling) {
     limit = std::min(limit, ceiling);
 
     if (down_probe_until) {
@@ -163,9 +182,6 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
             // The base rate without any generation: replaces whatever was measured earlier
             unloaded_base_rate = base_rate;
         }
-        LOG_INFO(Render_Vulkan, "GPUPROF fgpacer down-probe limit {}->{} base {:.1f} vs {:.1f} -> {}", // GPUPROF
-                 down_probe_restore_limit, limit, down_probe_loaded_rate, base_rate, // GPUPROF
-                 down_probe_loaded_rate < base_rate * LOADED_BASE_RETENTION ? "keep lower" : "restore"); // GPUPROF
         if (down_probe_loaded_rate < base_rate * LOADED_BASE_RETENTION) {
             // The dropped step cost too much of the game's own frame rate: keep it dropped
             probe_failures = std::min(probe_failures + 1, MAX_PROBE_FAILURES);
@@ -198,9 +214,8 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
         output_credit = 0.0f;
 
         const f32 previous_output =
-            std::min(target_rate, probe_base_rate * static_cast<f32>(probe_previous_limit + 1));
-        const f32 current_output =
-            std::min(target_rate, base_rate * static_cast<f32>(limit + 1));
+            OutputRate(probe_base_rate, probe_previous_limit, target_rate, generated_rate);
+        const f32 current_output = OutputRate(base_rate, limit, target_rate, generated_rate);
 
         const bool throughput_regressed =
             current_output < previous_output * PROBE_THROUGHPUT_TOLERANCE;
@@ -210,9 +225,6 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
         const bool emulation_slowed = unloaded_base_rate > 0.0f &&
                                       base_rate < unloaded_base_rate * UNLOADED_BASE_RETENTION;
 
-        LOG_INFO(Render_Vulkan, "GPUPROF fgpacer up-probe limit {}->{} base {:.1f} (was {:.1f}, unloaded {:.1f}) -> {}", // GPUPROF
-                 probe_previous_limit, limit, base_rate, probe_base_rate, unloaded_base_rate, // GPUPROF
-                 (throughput_regressed || collapsed_for_marginal_gain || emulation_slowed) ? "rollback" : "keep"); // GPUPROF
         if (throughput_regressed || collapsed_for_marginal_gain || emulation_slowed) {
             limit = probe_previous_limit;
             probe_failures = std::min(probe_failures + 1, MAX_PROBE_FAILURES);
@@ -225,8 +237,9 @@ void FrameGenPacer::UpdateLimit(Clock::time_point now, f32 base_rate, f32 target
         next_probe = now + PROBE_STEP_DELAY;
     }
 
+    // Another step is useless once the generation cap is already used up
     if (base_rate * static_cast<f32>(limit + 1) >= target_rate * TARGET_SATISFIED_RATIO ||
-        limit >= ceiling) {
+        base_rate * static_cast<f32>(limit) >= generated_rate || limit >= ceiling) {
         deficit_since.reset();
         return;
     }
@@ -275,6 +288,7 @@ void FrameGenPacer::Stabilize(Clock::time_point now) {
     deficit_since.reset();
     smoothed_interval = 0.0f;
     output_credit = 0.0f;
+    generated_credit = 0.0f;
 }
 
 void FrameGenPacer::Reset() {
@@ -287,6 +301,7 @@ void FrameGenPacer::Reset() {
     next_down_probe.reset();
     smoothed_interval = 0.0f;
     output_credit = 0.0f;
+    generated_credit = 0.0f;
     probe_base_rate = 0.0f;
     unloaded_base_rate = 0.0f;
     down_probe_loaded_rate = 0.0f;

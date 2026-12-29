@@ -9,12 +9,15 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.drawerlayout.widget.DrawerLayout
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.slider.Slider
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.YuzuApplication
 import org.yuzu.yuzu_emu.features.settings.model.BooleanSetting
@@ -690,6 +693,9 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
         val targetSection = itemView.findViewById<ViewGroup>(R.id.frame_gen_target_section)
         val flowRow = itemView.findViewById<LinearLayout>(R.id.frame_gen_flow)
         val flowSection = itemView.findViewById<ViewGroup>(R.id.frame_gen_flow_section)
+        val generatedSection = itemView.findViewById<ViewGroup>(R.id.frame_gen_generated_section)
+        val generatedSlider = itemView.findViewById<Slider>(R.id.frame_gen_generated_slider)
+        val generatedValue = itemView.findViewById<EditText>(R.id.frame_gen_generated_value)
 
         val multiplierNames =
             emulationFragment.resources.getStringArray(R.array.frameGenMultiplierNames)
@@ -777,6 +783,17 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
                 cell.isSelected = enabled && targetValues[index] == target
             }
 
+            val generatedRate = IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE
+                .getInt(needsGlobal = false)
+                .coerceIn(generatedSlider.valueFrom.toInt(), generatedSlider.valueTo.toInt())
+            generatedSection.alpha = rowAlpha
+            generatedSlider.isEnabled = enabled
+            generatedSlider.value = generatedRate.toFloat()
+            generatedValue.isEnabled = enabled
+            if (!generatedValue.hasFocus()) {
+                generatedValue.setText(generatedRate.toString())
+            }
+
             flowSection.alpha = rowAlpha
             autoCell.isEnabled = enabled
             autoCell.isSelected = enabled && flowAuto
@@ -815,6 +832,49 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
                 IntSetting.RENDERER_FRAME_GEN_TARGET_RATE.setInt(targetValues[index])
                 saveSettings()
                 refresh()
+            }
+        }
+
+        fun setGeneratedRate(rate: Int) {
+            val clamped =
+                rate.coerceIn(generatedSlider.valueFrom.toInt(), generatedSlider.valueTo.toInt())
+            IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE.setInt(clamped)
+            saveSettings()
+            refresh()
+        }
+
+        generatedSlider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                generatedValue.setText(value.toInt().toString())
+            }
+        }
+        generatedSlider.addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
+            override fun onStartTrackingTouch(slider: Slider) {}
+
+            override fun onStopTrackingTouch(slider: Slider) {
+                setGeneratedRate(slider.value.toInt())
+            }
+        })
+
+        fun commitGeneratedValue() {
+            val typed = generatedValue.text.toString().toIntOrNull()
+            if (typed == null) {
+                refresh()
+                return
+            }
+            setGeneratedRate(typed)
+        }
+
+        generatedValue.setOnEditorActionListener { view, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitGeneratedValue()
+                view.clearFocus()
+            }
+            false
+        }
+        generatedValue.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) {
+                commitGeneratedValue()
             }
         }
 

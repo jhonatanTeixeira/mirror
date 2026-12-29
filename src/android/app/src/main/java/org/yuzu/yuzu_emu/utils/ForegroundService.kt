@@ -45,7 +45,13 @@ class ForegroundService : Service() {
                 .setVibrate(null)
                 .setSound(null)
                 .setContentIntent(contentIntent)
-        startForeground(EMULATION_RUNNING_NOTIFICATION, builder.build())
+        try {
+            startForeground(EMULATION_RUNNING_NOTIFICATION, builder.build())
+        } catch (e: IllegalStateException) {
+            // Not allowed while the app is in the background
+            Log.error("Failed to start foreground service: ${e.message}")
+            stopSelf()
+        }
     }
 
     override fun onBind(intent: Intent): IBinder? {
@@ -71,7 +77,8 @@ class ForegroundService : Service() {
         if (intent != null) {
             showRunningNotification()
         }
-        return START_STICKY
+        // A restarted process has no emulation to keep alive
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() =

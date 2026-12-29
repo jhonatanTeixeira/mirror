@@ -130,6 +130,7 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , scheduler{scheduler_}
     , swapchain{swapchain_}
     , surface{surface_}
+    , surface_window{render_window_.GetWindowInfo().render_surface}
     , blit_supported{CanBlitToSwapchain(device.GetPhysical(), swapchain.GetImageViewFormat())}
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
     , use_present_thread{Settings::values.async_presentation.GetValue()}
@@ -199,6 +200,7 @@ void PresentManager::Present(Frame* frame) {
     if (use_present_thread) {
         scheduler.Record([this, frame](vk::CommandBuffer) {
             std::unique_lock lock{queue_mutex};
+            frame->queued_at = std::chrono::steady_clock::now();
             present_queue.push_back(frame);
             frame_cv.notify_one();
         });
@@ -345,6 +347,17 @@ void PresentManager::PresentThread(std::stop_token token) {
         // Wait for presentation frames
         frame_cv.wait(lock, token, [this] { return !present_queue.empty(); });
         if (!token.stop_requested()) {
+            // Hold generated frames back so each one stays on screen for an equal share of
+            // the game frame, instead of flashing for a single refresh
+            const std::chrono::steady_clock::time_point present_at =
+                PaceFrame(*present_queue.front());
+            if (std::chrono::steady_clock::now() < present_at) {
+                frame_cv.wait_until(lock, token, present_at, [] { return false; });
+                if (token.stop_requested()) {
+                    break;
+                }
+            }
+
             // Take the frame and notify anyone waiting
             Frame* frame = present_queue.front();
             present_queue.pop_front();
@@ -356,12 +369,48 @@ void PresentManager::PresentThread(std::stop_token token) {
             void(std::exchange(lock, std::unique_lock{swapchain_mutex}));
             CopyToSwapchain(frame);
 
+            if (frame->pace_slot + 1 < frame->pace_slots) {
+                // The GPU usually finishes a whole group late and at once: time the rest of
+                // the group from when this frame is actually done
+                constexpr u64 READY_TIMEOUT_NS = 100'000'000;
+                void(frame->present_done.Wait(READY_TIMEOUT_NS));
+                if (frame->pace_slot == 0) {
+                    group_ready = std::chrono::steady_clock::now();
+                }
+            }
+
             // Free the frame for reuse
             std::scoped_lock fl{free_mutex};
             free_queue.push_back(frame);
             free_cv.notify_one();
         }
     }
+}
+
+std::chrono::steady_clock::time_point PresentManager::PaceFrame(const Frame& frame) {
+    using namespace std::chrono;
+    constexpr f32 INTERVAL_SMOOTHING = 0.25f;
+    constexpr f32 MAX_GROUP_INTERVAL = 0.2f;
+
+    if (frame.pace_slot == 0) {
+        const f32 delta = duration<f32>(frame.queued_at - last_group_queued).count();
+        if (delta > 0.0f && delta < MAX_GROUP_INTERVAL) {
+            group_interval = group_interval > 0.0f
+                                 ? group_interval + (delta - group_interval) * INTERVAL_SMOOTHING
+                                 : delta;
+        } else {
+            group_interval = 0.0f;
+        }
+        last_group_queued = frame.queued_at;
+        return frame.queued_at;
+    }
+    // Frames of a later game frame are already waiting: catch up instead
+    if (present_queue.size() > frame.pace_slots - frame.pace_slot || group_interval <= 0.0f) {
+        return frame.queued_at;
+    }
+    const f32 offset = group_interval * static_cast<f32>(frame.pace_slot) /
+                       static_cast<f32>(frame.pace_slots);
+    return group_ready + duration_cast<steady_clock::duration>(duration<f32>(offset));
 }
 
 void PresentManager::RecreateSwapchain(Frame* frame) {
@@ -408,20 +457,45 @@ void PresentManager::DiscardFrame(Frame* frame) {
 
 void PresentManager::CopyToSwapchain(Frame* frame) {
     bool requires_recreation = false;
+#ifdef __ANDROID__
+    // Android takes the window away while the app is in the background: drop frames until a new
+    // one arrives
+    void* const window = render_window.GetWindowInfo().render_surface;
+    if (!window) {
+        DiscardFrame(frame);
+        return;
+    }
+    requires_recreation = window != surface_window;
+#endif
 
     for (u32 attempt = 0; attempt < MAX_PRESENT_ATTEMPTS; ++attempt) {
+        [[maybe_unused]] const bool recreating = requires_recreation;
         try {
             // Recreate surface and swapchain if needed.
             if (requires_recreation) {
 #ifdef __ANDROID__
+                // The swapchain must not outlive the surface it was created from
+                swapchain.Destroy();
+                surface_window = nullptr;
                 surface = CreateSurface(instance, render_window.GetWindowInfo());
+                surface_window = window;
 #endif
                 RecreateSwapchain(frame);
+            }
+            // A window without a size yet has no swapchain
+            if (!swapchain.HasSwapchain()) {
+                break;
             }
 
             // Draw to swapchain.
             return CopyToSwapchainImpl(frame);
         } catch (const vk::Exception& except) {
+#ifdef __ANDROID__
+            // A window that is going away can fail in other ways: retry on the next frame
+            if (recreating) {
+                break;
+            }
+#endif
             if (except.GetResult() != VK_ERROR_SURFACE_LOST_KHR) {
                 throw;
             }

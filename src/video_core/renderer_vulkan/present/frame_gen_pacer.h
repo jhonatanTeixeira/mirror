@@ -26,7 +26,8 @@ private:
 
     void Stabilize(Clock::time_point now);
     void DeferEvaluations(Clock::duration amount);
-    void UpdateLimit(Clock::time_point now, f32 base_rate, f32 target_rate, size_t ceiling);
+    void UpdateLimit(Clock::time_point now, f32 base_rate, f32 target_rate, f32 generated_rate,
+                     size_t ceiling);
 
     std::optional<Clock::time_point> last_frame;
     std::optional<Clock::time_point> stable_until;
@@ -37,6 +38,7 @@ private:
     std::optional<Clock::time_point> next_down_probe;
     f32 smoothed_interval{};
     f32 output_credit{};
+    f32 generated_credit{};
     f32 probe_base_rate{};
     f32 unloaded_base_rate{};
     f32 down_probe_loaded_rate{};

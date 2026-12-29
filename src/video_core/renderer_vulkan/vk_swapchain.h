@@ -45,6 +45,11 @@ public:
         return IsSubOptimal() || NeedsPresentModeUpdate();
     }
 
+    /// Returns true when a swapchain exists (a window without a size has none).
+    bool HasSwapchain() const {
+        return static_cast<bool>(swapchain);
+    }
+
     /// Returns true when the swapchain is outdated.
     bool IsOutDated() const {
         return is_outdated;
@@ -107,12 +112,13 @@ public:
         return extent;
     }
 
+    /// Destroys the swapchain, which must happen before its surface is destroyed.
+    void Destroy();
+
 private:
     void CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities);
     void CreateSemaphores();
     void CreateImageViews();
-
-    void Destroy();
 
     bool NeedsPresentModeUpdate() const;
 

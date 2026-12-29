@@ -13,7 +13,6 @@
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
-#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -459,7 +458,6 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
             continue;
         }
         if (buffer.IsRegionUsedPending(copy.dst_offset, copy.size)) {
-            GpuProf::NoteKey("upload blocked by pending use"); // GPUPROF
             return false;
         }
         used_in_flight = true;
@@ -467,15 +465,12 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
     // Regions only read by submitted work can still be uploaded ahead of the pending commands,
     // once the upload waits for that work.
     upload_needs_war_barrier |= used_in_flight;
-    if (used_in_flight) {
-        GpuProf::NoteKey("upload reordered after in-flight use"); // GPUPROF
-    }
     return true;
 }
 
 void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
-                                    bool can_reorder_upload, std::source_location loc) {
+                                    bool can_reorder_upload) {
     if (dst_buffer == VK_NULL_HANDLE || src_buffer == VK_NULL_HANDLE) {
         return;
     }
@@ -522,19 +517,7 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     }
     upload_needs_war_barrier = false;
 
-    // GPUPROF
-    if (scheduler.IsRenderPassActive()) {
-        u64 bytes = 0;
-        for (const auto& c : copies) {
-            bytes += c.size;
-        }
-        const bool used = std::ranges::any_of(copies, [&](const auto& c) { return c.size > 0; });
-        GpuProf::NoteKey(std::format("copy n={} bytes~{} reorder={} line={}", copies.size(),
-                                     bytes <= 256 ? 256 : bytes <= 4096 ? 4096 : bytes <= 65536 ? 65536 : 1 << 30,
-                                     can_reorder_upload, loc.line()));
-        (void)used;
-    }
-    scheduler.RequestOutsideRenderPassOperationContext(loc); // GPUPROF
+    scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([src_buffer, dst_buffer, vk_copies, barrier](vk::CommandBuffer cmdbuf) {
         if (barrier) {
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,

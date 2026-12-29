@@ -134,6 +134,13 @@ float EmuWindow_Android::GetPresentedFrameMultiplier() {
 }
 
 float EmuWindow_Android::GetFrameRateHint() const {
+    // Generated frames are shown at uneven times: a fast refresh lands each one closest to
+    // its share of the game frame, where 60 Hz rounds them to 17, 33 or 50 ms
+    constexpr float FrameGenRefreshHint = 120.0f;
+    if (Settings::values.frame_gen.GetValue()) {
+        return FrameGenRefreshHint;
+    }
+
     const float presented_multiplier = GetPresentedFrameMultiplier();
     const float observed_rate =
         std::clamp(m_smoothed_present_rate * presented_multiplier, 0.0f, 240.0f);

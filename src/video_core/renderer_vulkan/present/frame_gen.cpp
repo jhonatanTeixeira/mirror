@@ -7,7 +7,6 @@
 #include <filesystem>
 
 #include "video_core/renderer_vulkan/present/frame_gen.h"
-#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #include "video_core/renderer_vulkan/present/layer.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -318,7 +317,6 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([this, presented = *frame->image, guest = before_upscale ? source : std::nullopt,
                       extent, count, dispatch = warm](vk::CommandBuffer cmdbuf) {
-        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         if (guest) {
             BlitGuestRegion(cmdbuf, *guest, chain->Input(count));
         } else {
@@ -327,7 +325,6 @@ void FrameGen::Process(const Device& device, Frame* frame, VkFormat format,
         if (dispatch) {
             chain->DispatchShared(cmdbuf, count);
         }
-        GpuProf::End(cmdbuf, prof, GpuProf::LsfgShared); // GPUPROF
     });
 
     const bool dump_requested = generated && Settings::values.frame_gen_dump_flow.GetValue();
@@ -362,10 +359,8 @@ void FrameGen::GenerateInto(const Device& device, Frame* destination, size_t gen
     scheduler.Record([this, count = last_count, generation_count = last_generations, generation,
                       target = destination->index, image = *destination->image,
                       extent](vk::CommandBuffer cmdbuf) {
-        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         chain->DispatchGeneration(cmdbuf, count, generation_count, generation, target, image,
                                   extent);
-        GpuProf::End(cmdbuf, prof, GpuProf::LsfgGen); // GPUPROF
     });
 }
 
@@ -382,10 +377,8 @@ const LsfgImage& FrameGen::GenerateBeforeUpscale(const Device& device, size_t ge
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        const u32 prof = GpuProf::Begin(cmdbuf); // GPUPROF
         chain->DispatchGeneration(cmdbuf, count, generation_count, generation, target, image,
                                   extent);
-        GpuProf::End(cmdbuf, prof, GpuProf::LsfgGen); // GPUPROF
         cmdbuf.PipelineBarrier(
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,

@@ -38,7 +38,6 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
-#include "video_core/renderer_vulkan/gpuprof.h" // GPUPROF
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -219,7 +218,6 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         render_window.OnFrameDisplayed();
     };
 
-    ++GpuProf::S().frames; // GPUPROF
     RenderAppletCaptureLayer(framebuffers);
 
     if (!render_window.IsShown()) {
@@ -231,6 +229,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     scheduler.RequestOutsideRenderPassOperationContext();
     u32 presented_generated = 0;
+    frame->pace_slot = 0;
+    frame->pace_slots = 1;
     blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                                render_window.GetFramebufferLayout(),
                                present_manager.SwapchainImageCount(),
@@ -245,6 +245,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     const size_t generated_frames = frame_gen.GeneratedFrameCount();
     for (size_t generation = 0; generation < generated_frames; ++generation) {
         Frame* generated = present_manager.GetRenderFrame();
+        generated->pace_slot = static_cast<u32>(generation);
+        generated->pace_slots = static_cast<u32>(generated_frames + 1);
         if (frame_gen.GeneratesBeforeUpscale()) {
             const LsfgImage& output = frame_gen.GenerateBeforeUpscale(device, generation);
             blit_swapchain.DrawGeneratedToFrame(
@@ -259,6 +261,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         present_manager.Present(generated);
     }
     presented_generated = static_cast<u32>(generated_frames);
+    frame->pace_slot = presented_generated;
+    frame->pace_slots = presented_generated + 1;
 #endif
 
     scheduler.Flush(*frame->render_ready);

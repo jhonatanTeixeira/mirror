@@ -13,7 +13,6 @@
 #include <thread>
 #include <utility>
 #include <queue>
-#include <source_location> // GPUPROF
 
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -74,7 +73,7 @@ public:
 
     /// Requests the current execution context to be able to execute operations only allowed outside
     /// of a renderpass.
-    void RequestOutsideRenderPassOperationContext(std::source_location loc = std::source_location::current()); // GPUPROF
+    void RequestOutsideRenderPassOperationContext();
 
     /// Returns true when a render pass is currently active in the scheduler state.
     bool IsRenderPassActive() const {
@@ -334,7 +333,7 @@ private:
 
     void EndPendingOperations();
 
-    void EndRenderPass(std::source_location loc = std::source_location::current()); // GPUPROF
+    void EndRenderPass();
 
     void AcquireNewChunk();
 
@@ -357,7 +356,6 @@ private:
     State state;
 
     u32 num_renderpass_images = 0;
-    std::string gp_cur_name; // GPUPROF
     bool pending_fragment_barrier = false;
     bool pending_memory_barrier = false;
     bool renderpass_has_side_effects = false;

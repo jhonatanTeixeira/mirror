@@ -507,6 +507,18 @@ struct Values {
                                                        true,
                                                        &frame_gen};
 
+    // Most frames generated per second, spread over the game's frames
+    SwitchableSetting<u32, true> frame_gen_generated_rate{linkage,
+                                                          60,
+                                                          1,
+                                                          60,
+                                                          "frame_gen_generated_rate",
+                                                          Category::Renderer,
+                                                          Specialization::Countable,
+                                                          true,
+                                                          true,
+                                                          &frame_gen};
+
     SwitchableSetting<bool> frame_gen_flow_scale_auto{linkage,
                                                       true,
                                                       "frame_gen_flow_scale_auto",

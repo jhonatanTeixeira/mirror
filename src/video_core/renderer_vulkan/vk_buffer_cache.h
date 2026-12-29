@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <source_location> // GPUPROF
 #include <limits>
 
 #include <boost/container/small_vector.hpp>
@@ -149,8 +148,7 @@ public:
 
     void CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
-                    bool can_reorder_upload = false,
-                    std::source_location loc = std::source_location::current()); // GPUPROF
+                    bool can_reorder_upload = false);
 
     void PostCopyBarrier();
 
