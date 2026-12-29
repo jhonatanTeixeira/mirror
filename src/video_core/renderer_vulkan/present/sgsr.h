@@ -18,6 +18,11 @@ public:
     static constexpr size_t SGSR_STAGE_COUNT = 1;
     explicit SGSR(const Device& device, MemoryAllocator& memory_allocator, size_t image_count, VkExtent2D extent, bool edge_dir);
     VkImageView Draw(const Device& device, Scheduler& scheduler, size_t image_index, VkImage source_image, VkImageView source_image_view, VkExtent2D input_image_extent, const Common::Rectangle<f32>& crop_rect);
+
+    [[nodiscard]] const Common::Rectangle<f32>& OutputCrop() const noexcept {
+        return m_output_crop;
+    }
+
 private:
     void Initialize(const Device& device);
     void UploadImages(const Device& device, Scheduler& scheduler);
@@ -26,6 +31,7 @@ private:
     MemoryAllocator& m_memory_allocator;
     const size_t m_image_count;
     const VkExtent2D m_extent;
+    Common::Rectangle<f32> m_output_crop{0.0f, 0.0f, 1.0f, 1.0f};
 
     vk::DescriptorPool m_descriptor_pool;
     vk::DescriptorSetLayout m_descriptor_set_layout;

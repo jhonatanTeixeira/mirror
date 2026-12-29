@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 //#include "video_core/sgsr.h"
@@ -22,6 +23,12 @@ namespace Vulkan {
 
 using PushConstants = std::array<u32, 4 + 2 + 2 + 1>;
 
+namespace {
+constexpr VkFormat OUTPUT_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;
+// Upscaling further gains little detail, so the bilinear window pass does the rest
+constexpr f32 MAX_UPSCALE = 2.0f;
+} // Anonymous namespace
+
 SGSR::SGSR(const Device& device, MemoryAllocator& memory_allocator, size_t image_count, VkExtent2D extent, bool edge_dir)
     : m_memory_allocator{memory_allocator}
     , m_image_count{image_count}
@@ -31,11 +38,11 @@ SGSR::SGSR(const Device& device, MemoryAllocator& memory_allocator, size_t image
     // Not finished yet initializing at ctor time?
     m_dynamic_images.resize(m_image_count);
     for (auto& images : m_dynamic_images) {
-        images.image = CreateWrappedImage(m_memory_allocator, m_extent, VK_FORMAT_R16G16B16A16_SFLOAT);
-        images.image_view = CreateWrappedImageView(device, images.image, VK_FORMAT_R16G16B16A16_SFLOAT);
+        images.image = CreateWrappedImage(m_memory_allocator, m_extent, OUTPUT_FORMAT);
+        images.image_view = CreateWrappedImageView(device, images.image, OUTPUT_FORMAT);
     }
 
-    m_renderpass = CreateWrappedRenderPass(device, VK_FORMAT_R16G16B16A16_SFLOAT);
+    m_renderpass = CreateWrappedRenderPass(device, OUTPUT_FORMAT);
     for (auto& images : m_dynamic_images)
         images.framebuffer = CreateWrappedFramebuffer(device, m_renderpass, images.image_view, m_extent);
 
@@ -105,6 +112,31 @@ VkImageView SGSR::Draw(const Device& device, Scheduler& scheduler, size_t image_
     const f32 input_image_height = f32(input_image_extent.height);
     const f32 crop_width = (crop_rect.right - crop_rect.left) * input_image_width;
     const f32 crop_height = (crop_rect.bottom - crop_rect.top) * input_image_height;
+    // Flipped crops have negative sizes, clamp before converting to unsigned
+    const auto upscaled_size = [](f32 size, u32 limit) {
+        const f32 upscaled = std::ceil(std::abs(size) * MAX_UPSCALE);
+        return static_cast<u32>(std::clamp(upscaled, 1.0f, static_cast<f32>(limit)));
+    };
+    const VkExtent2D output_extent{
+        .width = upscaled_size(crop_width, extent.width),
+        .height = upscaled_size(crop_height, extent.height),
+    };
+    // A margin keeps the texels next to the output valid for the bilinear window pass
+    const VkExtent2D render_extent{
+        .width = (std::min)(output_extent.width + 1, extent.width),
+        .height = (std::min)(output_extent.height + 1, extent.height),
+    };
+    m_output_crop = {0.0f, 0.0f, f32(output_extent.width) / f32(extent.width),
+                     f32(output_extent.height) / f32(extent.height)};
+    const f32 margin_x = f32(render_extent.width) / f32(output_extent.width);
+    const f32 margin_y = f32(render_extent.height) / f32(output_extent.height);
+    const f32 resize_x = crop_width / input_image_width;
+    const f32 resize_y = crop_height / input_image_height;
+    // Flipped axes start at the margin, so their origin moves back by the margin
+    const f32 offset_x = (std::min)(crop_rect.left, crop_rect.right) +
+                         (resize_x < 0.0f ? resize_x * (margin_x - 1.0f) : 0.0f);
+    const f32 offset_y = (std::min)(crop_rect.top, crop_rect.bottom) +
+                         (resize_y < 0.0f ? resize_y * (margin_y - 1.0f) : 0.0f);
     static constexpr f32 EDGE_SHARPNESS_MAX = 2.0f;
     const f32 edge_sharpness =
         EDGE_SHARPNESS_MAX - f32(Settings::values.fsr_sharpening_slider.GetValue()) / 200.0f;
@@ -120,10 +152,10 @@ VkImageView SGSR::Draw(const Device& device, Scheduler& scheduler, size_t image_
     viewport_con[1] = std::bit_cast<u32>(1.f / input_image_height);
     viewport_con[2] = std::bit_cast<u32>(input_image_width);
     viewport_con[3] = std::bit_cast<u32>(input_image_height);
-    viewport_con[4] = std::bit_cast<u32>(crop_width / input_image_width);
-    viewport_con[5] = std::bit_cast<u32>(crop_height / input_image_height);
-    viewport_con[6] = std::bit_cast<u32>((std::min)(crop_rect.left, crop_rect.right));
-    viewport_con[7] = std::bit_cast<u32>((std::min)(crop_rect.top, crop_rect.bottom));
+    viewport_con[4] = std::bit_cast<u32>(resize_x * margin_x);
+    viewport_con[5] = std::bit_cast<u32>(resize_y * margin_y);
+    viewport_con[6] = std::bit_cast<u32>(offset_x);
+    viewport_con[7] = std::bit_cast<u32>(offset_y);
     viewport_con[8] = std::bit_cast<u32>(edge_sharpness);
 
     UploadImages(device, scheduler);
@@ -133,7 +165,7 @@ VkImageView SGSR::Draw(const Device& device, Scheduler& scheduler, size_t image_
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         TransitionImageLayout(cmdbuf, source_image, VK_IMAGE_LAYOUT_GENERAL);
         TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
-        BeginRenderPass(cmdbuf, renderpass, framebuffer, extent);
+        BeginRenderPass(cmdbuf, renderpass, framebuffer, render_extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, descriptor_set, {});
         cmdbuf.PushConstants(layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, viewport_con);

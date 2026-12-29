@@ -207,7 +207,7 @@ void Layer::Upscale(const Device& device, size_t image_index, bool is_applet,
         if (!is_applet) {
             source_image_view = sgsr->Draw(device, scheduler, image_index, source_image,
                                            source_image_view, render_extent, crop_rect);
-            crop_rect = {0, 0, 1, 1};
+            crop_rect = sgsr->OutputCrop();
         }
     }
 }
