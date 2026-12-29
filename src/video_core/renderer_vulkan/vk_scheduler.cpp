@@ -99,8 +99,14 @@ void Scheduler::DispatchWork() {
 
 void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
                                     const VkClearValue* clear_values, u32 clear_value_count) {
+    BeginRenderPassImpl(framebuffer, renderpass, clear_values, clear_value_count,
+                        framebuffer->RenderArea());
+}
+
+void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
+                                    const VkClearValue* clear_values, u32 clear_value_count,
+                                    VkExtent2D render_area) {
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
-    const VkExtent2D render_area = framebuffer->RenderArea();
     state.renderpass = renderpass;
     state.framebuffer = framebuffer_handle;
     state.render_area = render_area;
@@ -239,6 +245,29 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     // Ends any active pass and realizes a deferred clear
     EndRenderPass();
     BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0);
+}
+
+void Scheduler::RequestRenderpass(const Framebuffer* framebuffer, VkExtent2D render_area) {
+    const VkExtent2D full_area = framebuffer->RenderArea();
+    render_area.width = (std::min)(render_area.width, full_area.width);
+    render_area.height = (std::min)(render_area.height, full_area.height);
+    if (deferred_clear.framebuffer == framebuffer ||
+        (render_area.width == full_area.width && render_area.height == full_area.height)) {
+        RequestRenderpass(framebuffer);
+        return;
+    }
+    const VkRenderPass renderpass = framebuffer->RenderPass();
+    const VkFramebuffer framebuffer_handle = framebuffer->Handle();
+    if (renderpass == state.renderpass && framebuffer_handle == state.framebuffer) {
+        if (render_area.width <= state.render_area.width &&
+            render_area.height <= state.render_area.height) {
+            return;
+        }
+        render_area.width = (std::max)(render_area.width, state.render_area.width);
+        render_area.height = (std::max)(render_area.height, state.render_area.height);
+    }
+    EndRenderPass();
+    BeginRenderPassImpl(framebuffer, renderpass, nullptr, 0, render_area);
 }
 
 void Scheduler::RequestOutsideRenderPassOperationContext(std::source_location loc) {

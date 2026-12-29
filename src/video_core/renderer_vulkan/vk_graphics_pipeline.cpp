@@ -298,6 +298,9 @@ GraphicsPipeline::GraphicsPipeline(
         num_descriptor_entries += NumDescriptorEntries(*info);
     }
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
+    // Without tessellation, geometry or viewport selection, viewport 0 bounds every fragment
+    viewport_bounds_fragments = infos[0] && !infos[1] && !infos[2] && !infos[3] &&
+                                !infos[0]->stores[Shader::IR::Attribute::ViewportIndex];
 
     DescriptorLayoutBuilder builder{MakeBuilder(device, stage_infos)};
     uses_push_descriptor = builder.CanUsePushDescriptor();
@@ -744,6 +747,42 @@ auto GraphicsPipeline::ComputePointerWindows()
     return windows;
 }
 
+VkExtent2D GraphicsPipeline::AttachmentlessRenderArea(const Framebuffer* framebuffer) const {
+    // Only the surface clip bounds a pass without attachments, and games leave it at its maximum
+    // for storage-only draws. Tilers walk every tile of the render area, so bound it by the viewport.
+    const VkExtent2D area = framebuffer->RenderArea();
+    if (framebuffer->NumImages() != 0 || !viewport_bounds_fragments) {
+        return area;
+    }
+    const auto& regs = maxwell3d->regs;
+    const auto topology = maxwell3d->draw_manager.draw_state.topology;
+    using Topology = Maxwell::PrimitiveTopology;
+    const bool is_triangle = topology == Topology::Triangles ||
+                             topology == Topology::TriangleStrip ||
+                             topology == Topology::TriangleFan || topology == Topology::Quads ||
+                             topology == Topology::QuadStrip || topology == Topology::Polygon;
+    const auto& viewport = regs.viewport_transform[0];
+    if (!is_triangle || !regs.viewport_scale_offset_enabled ||
+        viewport.swizzle.x != Maxwell::ViewportSwizzle::PositiveX ||
+        (viewport.swizzle.y != Maxwell::ViewportSwizzle::PositiveY &&
+         viewport.swizzle.y != Maxwell::ViewportSwizzle::NegativeY)) {
+        return area;
+    }
+    const float scale =
+        texture_cache.IsRescaling() ? Settings::values.resolution_info.up_factor : 1.0f;
+    const auto bound = [scale](float translate, float half_extent, u32 limit) {
+        const float end = (translate + std::abs(half_extent)) * scale + 1.0f;
+        if (!(end < static_cast<float>(limit))) {
+            return limit;
+        }
+        return (std::max)(1U, static_cast<u32>(std::ceil(end)));
+    };
+    return VkExtent2D{
+        .width = bound(viewport.translate_x, viewport.scale_x, area.width),
+        .height = bound(viewport.translate_y, viewport.scale_y, area.height),
+    };
+}
+
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                      const RenderAreaPushConstant& render_area) {
     const void* const descriptor_data{guest_descriptor_queue.UpdateData()};
@@ -786,7 +825,8 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         std::memcpy(ref.mapped_span.data(), pointer_window_words.data(), sizeof(pointer_window_words));
         pointer_windows_table = ref.device_address + ref.offset;
     }
-    scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    scheduler.RequestRenderpass(framebuffer, AttachmentlessRenderArea(framebuffer));
     if (!is_built.load(std::memory_order::relaxed)) {
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {

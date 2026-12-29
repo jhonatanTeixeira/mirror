@@ -72,6 +72,7 @@ class PipelineStatistics;
 class RenderPassCache;
 class RescalingPushConstant;
 class RenderAreaPushConstant;
+class Framebuffer;
 class Scheduler;
 
 class GraphicsPipeline {
@@ -186,6 +187,8 @@ private:
     /// Returns true when [begin, end) is mapped to contiguous device memory
     bool IsDeviceContiguous(GPUVAddr begin, GPUVAddr end) const;
 
+    VkExtent2D AttachmentlessRenderArea(const Framebuffer* framebuffer) const;
+
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are);
 
@@ -221,6 +224,7 @@ private:
     u32 attribute_handle{};
     bool uses_attribute_handle{};
     bool fragment_has_color0_output{};
+    bool viewport_bounds_fragments{};
 
     vk::DescriptorSetLayout descriptor_set_layout;
     DescriptorAllocator descriptor_allocator;

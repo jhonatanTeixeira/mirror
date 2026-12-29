@@ -60,6 +60,9 @@ public:
     /// Requests to begin a renderpass.
     void RequestRenderpass(const Framebuffer* framebuffer);
 
+    /// Requests to begin a renderpass whose render area covers at least the given extent.
+    void RequestRenderpass(const Framebuffer* framebuffer, VkExtent2D render_area);
+
     /// Defers a full-attachment color clear so it becomes the next render pass.
     bool DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot, const VkClearValue& value);
 
@@ -314,6 +317,9 @@ private:
     /// Begins a render pass for the given framebuffer, optionally with clear values.
     void BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
                              const VkClearValue* clear_values, u32 clear_value_count);
+    void BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
+                             const VkClearValue* clear_values, u32 clear_value_count,
+                             VkExtent2D render_area);
 
     /// If a deferred clear is pending.
     void RealizeDeferredClear();
