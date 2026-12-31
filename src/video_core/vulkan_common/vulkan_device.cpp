@@ -1608,6 +1608,17 @@ void Device::ReleaseCustomBorderColorSamplers(size_t count) const {
 }
 
 u64 Device::GetDeviceMemoryUsage() const {
+    if (!extensions.memory_budget) {
+        // Without the extension the caches only estimate their own sizes, which leaves out staging
+        // memory and converted formats; the allocator knows what was really allocated
+        std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> vma_budgets{};
+        vmaGetHeapBudgets(allocator, vma_budgets.data());
+        u64 usage{};
+        for (const size_t heap : valid_heap_memory) {
+            usage += vma_budgets[heap].statistics.blockBytes;
+        }
+        return usage;
+    }
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget;
     budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
     budget.pNext = nullptr;
@@ -1647,9 +1658,23 @@ void Device::CollectPhysicalMemoryInfo() {
         }
         device_access_memory += mem_properties.memoryHeaps[element].size;
     }
+    // Integrated GPUs share system memory with the emulated console, so the limits let phones
+    // keep the GPU caches small enough to leave room for the game
+    u64 memory_limit = ~u64{0};
+    switch (Settings::values.vram_usage_mode.GetValue()) {
+    case Settings::VramUsageMode::Limit3GiB:
+        memory_limit = 3_GiB;
+        break;
+    case Settings::VramUsageMode::Limit2GiB:
+        memory_limit = 2_GiB;
+        break;
+    default:
+        break;
+    }
+    has_memory_limit = memory_limit != ~u64{0};
     if (is_integrated) {
         const s64 available_memory = static_cast<s64>(device_access_memory - device_initial_usage);
-        const u64 memory_size = Settings::values.vram_usage_mode.GetValue() == Settings::VramUsageMode::Aggressive ? 6_GiB : 4_GiB;
+        const u64 memory_size = std::min<u64>(Settings::values.vram_usage_mode.GetValue() == Settings::VramUsageMode::Aggressive ? 6_GiB : 4_GiB, memory_limit);
         device_access_memory = static_cast<u64>(std::max<s64>(std::min<s64>(available_memory - 8_GiB, memory_size), std::min<s64>(local_memory, memory_size)));
     } else {
         const u64 reserve_memory = std::min<u64>(device_access_memory / 8, 1_GiB);
@@ -1660,6 +1685,7 @@ void Device::CollectPhysicalMemoryInfo() {
             const size_t scaler_memory = 1_GiB * Settings::values.resolution_info.ScaleUp(1);
             device_access_memory = std::min<u64>(device_access_memory, normal_memory + scaler_memory);
         }
+        device_access_memory = std::min<u64>(device_access_memory, memory_limit);
     }
 }
 

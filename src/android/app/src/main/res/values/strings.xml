@@ -1206,6 +1206,8 @@
 
     <string name="vram_usage_conservative">Conservative</string>
     <string name="vram_usage_aggressive">Aggressive</string>
+    <string name="vram_usage_limit_3gb">Limit to 3 GB</string>
+    <string name="vram_usage_limit_2gb">Limit to 2 GB</string>
 
     <!-- Resolutions -->
     <string name="resolution_quarter" translatable="false">0.25X (180p/270p)</string>

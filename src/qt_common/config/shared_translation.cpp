@@ -446,6 +446,8 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                           {
                               PAIR(VramUsageMode, Conservative, tr("Conservative")),
                               PAIR(VramUsageMode, Aggressive, tr("Aggressive")),
+                              PAIR(VramUsageMode, Limit3GiB, tr("Limit to 3 GB")),
+                              PAIR(VramUsageMode, Limit2GiB, tr("Limit to 2 GB")),
                           }});
     translations->insert(
         {Settings::EnumMetadata<Settings::RendererBackend>::Index(),

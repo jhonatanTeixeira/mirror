@@ -969,7 +969,7 @@ FN_MAX_LIMIT_LIST
     }
 
     bool CanReportMemoryUsage() const {
-        return extensions.memory_budget;
+        return extensions.memory_budget || has_memory_limit;
     }
 
     u64 GetDeviceMemoryUsage() const;
@@ -1253,6 +1253,7 @@ private:
     bool supports_conditional_barriers{};      ///< Allows barriers in conditional control flow.
     mutable std::atomic<size_t> custom_border_color_samplers_used{};
     u64 device_access_memory{};                ///< Total size of device local memory in bytes.
+    bool has_memory_limit{};                   ///< A VRAM limit was chosen by the user.
     u32 sets_per_pool{};                       ///< Sets per Description Pool
     NvidiaArchitecture nvidia_arch{NvidiaArchitecture::Arch_AmpereOrNewer};
 
