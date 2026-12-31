@@ -218,6 +218,16 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         render_window.OnFrameDisplayed();
     };
 
+    scheduler.RenderCache().EndFrame();
+    SmartFrameSkip& frame_skip = scheduler.FrameSkip();
+    if (frame_skip.EndFrame()) {
+        // Draws of this frame were left out, the next complete frame is presented instead
+        scheduler.Flush();
+        gpu.RendererFrameEndNotify(0);
+        rasterizer.TickFrame();
+        return;
+    }
+
     RenderAppletCaptureLayer(framebuffers);
 
     if (!render_window.IsShown()) {
@@ -228,6 +238,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     Frame* frame = present_manager.GetRenderFrame();
 
     scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.NoteGpuWork('P', static_cast<u64>(Settings::values.scaling_filter.GetValue()));
     u32 presented_generated = 0;
     frame->pace_slot = 0;
     frame->pace_slots = 1;
@@ -237,7 +248,12 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
                                swapchain.GetImageViewFormat());
 
 #ifdef HAS_LSFG
-    void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
+    if ((frame_skip.Active() || frame_skip.SkippedFrames() != 0) &&
+        Settings::values.frame_gen_fill_skips.GetValue()) {
+        frame_gen.ForceGenerations(frame_skip.SkippedFrames(), present_manager.MaxExtraFrames());
+    } else {
+        void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
+    }
 
     frame_gen.Process(device, frame, present_manager.SwapchainImageFormat(),
                       GuestExtent(framebuffers), blit_swapchain.GetFrameGenSource());
@@ -257,6 +273,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
             blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
             frame_gen.GenerateInto(device, generated, generation);
         }
+        scheduler.NoteGpuWork('F', generation + 1);
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
     }

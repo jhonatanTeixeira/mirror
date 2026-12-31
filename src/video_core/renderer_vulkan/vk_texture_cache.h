@@ -399,6 +399,9 @@ public:
 
     bool ScaleDown(bool ignore = false);
 
+    /// Tells the smart render cache that the contents changed behind its back
+    void InvalidateRenderCache();
+
     u64 allocation_tick;
 
     friend class BlockLinearUnswizzle3DPass;

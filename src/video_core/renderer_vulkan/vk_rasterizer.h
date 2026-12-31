@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 
 #include <boost/container/static_vector.hpp>
 
@@ -175,6 +176,9 @@ private:
 
     void HandleTransformFeedback();
 
+    /// Passes holding queries or conditional rendering must reach the GPU
+    void KeepPassWithQueries();
+
     void UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateScissorsState(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs, float depth_range_scale);
@@ -204,6 +208,11 @@ private:
     void UpdateStencilTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateLogicOp(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateBlending(Tegra::Engines::Maxwell3D::Regs& regs);
+
+    /// Records the images a clear writes for smart frame skip. Returns true when the clear is
+    /// left out.
+    bool TrackClearFrameSkip(const Framebuffer* framebuffer, std::optional<u32> color_attachment,
+                             bool depth_stencil, bool overwrite);
     void UpdateColorWriteEnable(Tegra::Engines::Maxwell3D::Regs& regs);
 
     void UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);

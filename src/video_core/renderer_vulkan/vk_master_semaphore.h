@@ -9,6 +9,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <queue>
@@ -54,6 +55,11 @@ public:
     /// Waits for a tick to be hit on the GPU
     void Wait(u64 tick);
 
+    /// Called once when a wait on a tick stalls for seconds, with the tick waited for
+    void SetStallCallback(std::function<void(u64)> callback) {
+        stall_callback = std::move(callback);
+    }
+
     /// Submits the device graphics queue, updating the tick as necessary
     VkResult SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                          VkSemaphore signal_semaphore, VkSemaphore wait_semaphore, u64 host_tick);
@@ -72,6 +78,7 @@ private:
 
 private:
     const Device& device;             ///< Device.
+    std::function<void(u64)> stall_callback;
     vk::Semaphore semaphore;          ///< Timeline semaphore.
     std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
     std::atomic<u64> current_tick{1}; ///< Current logical tick.

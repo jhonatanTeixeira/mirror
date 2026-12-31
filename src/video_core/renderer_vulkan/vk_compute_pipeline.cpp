@@ -237,6 +237,45 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     }
     texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
 
+    SmartFrameSkip& frame_skip = scheduler.FrameSkip();
+    SmartCache& render_cache = scheduler.RenderCache();
+    if (frame_skip.Tracking() || render_cache.Tracking()) {
+        size_t view_index = Shader::NumDescriptors(info.texture_buffer_descriptors) +
+                            Shader::NumDescriptors(info.image_buffer_descriptors);
+        const auto note = [&](bool is_read, bool is_written) {
+            const VideoCommon::ImageViewInOut& view = views[view_index++];
+            if (!view.id) {
+                return;
+            }
+            const ImageView& image_view = texture_cache.GetImageView(view.id);
+            if (!image_view.image_id) {
+                return;
+            }
+            if (is_written && render_cache.Tracking()) {
+                render_cache.Invalidate(image_view.ImageHandle());
+            }
+            if (!frame_skip.Tracking()) {
+                return;
+            }
+            if (is_read) {
+                frame_skip.NoteRead(image_view.ImageHandle());
+            }
+            if (is_written) {
+                frame_skip.NoteWrite(image_view.ImageHandle(), true);
+            }
+        };
+        for (const auto& desc : info.texture_descriptors) {
+            for (u32 i = 0; i < desc.count; ++i) {
+                note(true, false);
+            }
+        }
+        for (const auto& desc : info.image_descriptors) {
+            for (u32 i = 0; i < desc.count; ++i) {
+                note(desc.is_read || !desc.is_written, desc.is_written);
+            }
+        }
+    }
+
     buffer_cache.UnbindComputeTextureBuffers();
     size_t index{};
     const auto add_buffer{[&](const auto& desc) {

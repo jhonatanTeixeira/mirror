@@ -1262,6 +1262,7 @@ void TextureCacheRuntime::BarrierFeedbackLoop() {
 
 void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                                            std::span<const VideoCommon::ImageCopy> copies) {
+    dst.InvalidateRenderCache();
     if (ENABLE_MSAA_RESOLVE_CONSUME) {
         InvalidateResolveShadow(dst.Handle());
     }
@@ -1399,6 +1400,13 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
                                     const Region2D& dst_region, const Region2D& src_region,
                                     Tegra::Engines::Fermi2D::Filter filter,
                                     Tegra::Engines::Fermi2D::Operation operation) {
+    if (SmartFrameSkip& frame_skip = scheduler.FrameSkip(); frame_skip.Tracking()) {
+        frame_skip.NoteRead(src.ImageHandle());
+        frame_skip.NoteWrite(dst.ImageHandle(), true);
+    }
+    if (scheduler.RenderCache().Tracking()) {
+        scheduler.RenderCache().Invalidate(dst.ImageHandle());
+    }
     const VkImageAspectFlags aspect_mask = ImageAspectMask(src.format);
     const bool is_dst_msaa = dst.Samples() != VK_SAMPLE_COUNT_1_BIT;
     const bool is_src_msaa = src.Samples() != VK_SAMPLE_COUNT_1_BIT;
@@ -1551,6 +1559,9 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
 }
 
 void TextureCacheRuntime::ConvertImage(Framebuffer* dst, ImageView& dst_view, ImageView& src_view) {
+    if (scheduler.RenderCache().Tracking()) {
+        scheduler.RenderCache().Invalidate(dst_view.ImageHandle());
+    }
     if (!dst->RenderPass()) {
         return;
     }
@@ -1672,6 +1683,7 @@ bool TextureCacheRuntime::IsFormatScalable(PixelFormat format) {
 
 void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                                     std::span<const VideoCommon::ImageCopy> copies) {
+    dst.InvalidateRenderCache();
     if (ENABLE_MSAA_RESOLVE_CONSUME) {
         InvalidateResolveShadow(dst.Handle());
     }
@@ -1791,6 +1803,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
 
 void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                                         std::span<const VideoCommon::ImageCopy> copies) {
+    dst.InvalidateRenderCache();
     const bool msaa_to_non_msaa = src.info.num_samples > 1 && dst.info.num_samples == 1;
     const u32 num_samples = msaa_to_non_msaa ? src.info.num_samples : dst.info.num_samples;
     if (ENABLE_MSAA_RESOLVE_CONSUME && msaa_to_non_msaa && copies.size() == 1 &&
@@ -2056,6 +2069,7 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
 Image::Image(const VideoCommon::NullImageParams& params) : VideoCommon::ImageBase{params} {}
 
 Image::~Image() {
+    InvalidateRenderCache();
     if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
         if (original_image) {
             runtime->EraseResolveShadow(*original_image);
@@ -2110,6 +2124,7 @@ void Image::AllocateComputeUnswizzleBuffer(u32 max_slices) {
 
 void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
                          std::span<const VideoCommon::BufferImageCopy> copies) {
+    InvalidateRenderCache();
     // TODO: Move this to another API
     if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
         runtime->InvalidateResolveShadow(Handle());
@@ -2212,6 +2227,7 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
 }
 
 bool Image::UploadSwizzledFromBuffer(VkBuffer buffer, VkDeviceSize offset) {
+    InvalidateRenderCache();
     if (runtime == nullptr || !runtime->bl2d_buffer_unswizzle_pass || offset % 4 != 0 ||
         guest_size_bytes > runtime->device.GetMaxStorageBufferRange() ||
         !BlockLinearUnswizzle2DBufferPass::IsSupported(*this)) {
@@ -2504,6 +2520,18 @@ VkImageView Image::StorageImageView(s32 level) noexcept {
     return *view;
 }
 
+void Image::InvalidateRenderCache() {
+    if (scheduler == nullptr || !scheduler->RenderCache().Tracking()) {
+        return;
+    }
+    if (original_image) {
+        scheduler->RenderCache().Invalidate(*original_image);
+    }
+    if (scaled_image) {
+        scheduler->RenderCache().Invalidate(*scaled_image);
+    }
+}
+
 bool Image::IsRescaled() const noexcept {
     return True(flags & ImageFlagBits::Rescaled);
 }
@@ -2516,6 +2544,7 @@ bool Image::ScaleUp(bool ignore) {
     if (True(flags & ImageFlagBits::Rescaled)) {
         return false;
     }
+    InvalidateRenderCache();
     ASSERT(info.type != ImageType::Linear);
     flags |= ImageFlagBits::Rescaled;
     has_scaled = true;
@@ -2556,6 +2585,7 @@ bool Image::ScaleDown(bool ignore) {
     if (False(flags & ImageFlagBits::Rescaled)) {
         return false;
     }
+    InvalidateRenderCache();
     ASSERT(info.type != ImageType::Linear);
     flags &= ~ImageFlagBits::Rescaled;
     current_image = &Image::original_image;
@@ -3381,6 +3411,7 @@ void TextureCacheRuntime::AccelerateImageUpload(
     Image& image, const StagingBufferRef& map,
     std::span<const VideoCommon::SwizzleParameters> swizzles,
     u32 z_start, u32 z_count) {
+    image.InvalidateRenderCache();
 
     if (IsPixelFormatASTC(image.info.format)) {
         return astc_decoder_pass->Assemble(image, map, swizzles);

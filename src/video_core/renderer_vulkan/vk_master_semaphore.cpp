@@ -105,7 +105,13 @@ void MasterSemaphore::Wait(u64 tick) {
     }
 
     // If none of the above is hit, fallback to a regular wait
-    while (!semaphore.Wait(tick)) {
+    constexpr u64 STALL_TIMEOUT_NS = 5'000'000'000ULL;
+    bool reported = false;
+    while (!semaphore.Wait(tick, STALL_TIMEOUT_NS)) {
+        if (!reported && stall_callback) {
+            reported = true;
+            stall_callback(tick);
+        }
     }
 
     Refresh();

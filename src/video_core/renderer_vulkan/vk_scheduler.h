@@ -11,11 +11,16 @@
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 #include <queue>
 
+#include "video_core/renderer_vulkan/smart_cache.h"
+#include "video_core/renderer_vulkan/smart_frame_skip.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -155,6 +160,30 @@ public:
 
     /// Invalidates current command buffer state except for render passes
     void InvalidateState();
+
+    /// Remembers a draw or dispatch of the current submission for GPU stall reports
+    void NoteGpuWork(char kind, u64 hash, u64 hash2 = 0) {
+        if (pending_work.size() < MAX_PENDING_WORK) {
+            pending_work.push_back({kind, hash, hash2, 0});
+        } else {
+            ++pending_work_dropped;
+        }
+    }
+
+    /// Size of the last noted work: vertices times instances, workgroups, or ~0 when indirect
+    void SetGpuWorkSize(u64 size) {
+        if (!pending_work.empty() && pending_work_dropped == 0) {
+            pending_work.back().size = (std::max)(pending_work.back().size, size);
+        }
+    }
+
+    [[nodiscard]] SmartFrameSkip& FrameSkip() noexcept {
+        return frame_skip;
+    }
+
+    [[nodiscard]] SmartCache& RenderCache() noexcept {
+        return smart_cache;
+    }
 
     /// Assigns the query cache.
     void SetQueryCache(VideoCommon::QueryCacheBase<QueryCacheParams>& query_cache_) {
@@ -312,6 +341,32 @@ private:
             return submit;
         }
 
+        struct Mark {
+            Command* last = nullptr;
+            size_t command_offset = 0;
+        };
+
+        Mark GetMark() const {
+            return {last, command_offset};
+        }
+
+        /// Drops every command recorded after the mark
+        void Rollback(const Mark& mark) {
+            Command* command = mark.last ? mark.last->GetNext() : first;
+            while (command != nullptr) {
+                Command* const next = command->GetNext();
+                command->~Command();
+                command = next;
+            }
+            last = mark.last;
+            if (last) {
+                last->SetNext(nullptr);
+            } else {
+                first = nullptr;
+            }
+            command_offset = mark.command_offset;
+        }
+
     private:
         Command* first = nullptr;
         Command* last = nullptr;
@@ -372,6 +427,33 @@ private:
     std::unique_ptr<CommandPool> command_pool;
 
     VideoCommon::QueryCacheBase<QueryCacheParams>* query_cache = nullptr;
+
+    SmartFrameSkip frame_skip;
+    SmartCache smart_cache;
+    CommandChunk::Mark pass_mark;
+    u64 chunk_serial = 0;
+    u64 pass_chunk_serial = 0;
+
+    struct GpuWork {
+        char kind;
+        u64 hash;
+        u64 hash2;
+        u64 size;
+    };
+    static constexpr size_t MAX_PENDING_WORK = 4096;
+    static constexpr size_t MAX_WORK_LOG = 32;
+    struct SubmittedWork {
+        u64 tick;
+        std::vector<GpuWork> work;
+        size_t dropped;
+    };
+    void LogSubmittedWork(u64 tick);
+    void ReportStall(u64 tick);
+    std::vector<GpuWork> pending_work;
+    size_t pending_work_dropped = 0;
+    std::mutex work_log_mutex;
+    std::deque<SubmittedWork> work_log;
+    u32 pending_clear_mask = 0;
 
     vk::CommandBuffer current_cmdbuf;
     vk::CommandBuffer current_upload_cmdbuf;

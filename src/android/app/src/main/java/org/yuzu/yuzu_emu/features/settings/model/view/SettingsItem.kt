@@ -124,7 +124,8 @@ abstract class SettingsItem(
             IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE.key,
             IntSetting.RENDERER_FRAME_GEN_QUEUE_TARGET.key,
             BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO.key,
-            IntSetting.RENDERER_FRAME_GEN_FLOW_SCALE.key
+            IntSetting.RENDERER_FRAME_GEN_FLOW_SCALE.key,
+            BooleanSetting.RENDERER_FRAME_GEN_FILL_SKIPS.key
         )
 
         const val TYPE_HEADER = 0
@@ -697,6 +698,13 @@ abstract class SettingsItem(
             )
             put(
                 SwitchSetting(
+                    BooleanSetting.RENDERER_FRAME_GEN_FILL_SKIPS,
+                    titleId = R.string.frame_gen_fill_skips,
+                    descriptionId = R.string.frame_gen_fill_skips_description
+                )
+            )
+            put(
+                SwitchSetting(
                     BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO,
                     titleId = R.string.frame_gen_flow_scale_auto,
                     descriptionId = R.string.frame_gen_flow_scale_auto_description
@@ -876,6 +884,46 @@ abstract class SettingsItem(
                     BooleanSetting.TILE_FRAGMENT_BARRIERS,
                     titleId = R.string.tile_fragment_barriers,
                     descriptionId = R.string.tile_fragment_barriers_description
+                )
+            )
+            put(
+                SwitchSetting(
+                    BooleanSetting.SMART_FRAMESKIP,
+                    titleId = R.string.smart_frameskip,
+                    descriptionId = R.string.smart_frameskip_description
+                )
+            )
+            put(
+                SwitchSetting(
+                    BooleanSetting.SMART_FRAMESKIP_PERCENT_MODE,
+                    titleId = R.string.smart_frameskip_percent_mode,
+                    descriptionId = R.string.smart_frameskip_percent_mode_description
+                )
+            )
+            put(
+                SliderSetting(
+                    IntSetting.SMART_FRAMESKIP_MAX_FRAMES,
+                    titleId = R.string.smart_frameskip_max_frames,
+                    descriptionId = R.string.smart_frameskip_max_frames_description,
+                    min = 1,
+                    max = 4
+                )
+            )
+            put(
+                SliderSetting(
+                    IntSetting.SMART_FRAMESKIP_MAX_PERCENT,
+                    titleId = R.string.smart_frameskip_max_percent,
+                    descriptionId = R.string.smart_frameskip_max_percent_description,
+                    min = 10,
+                    max = 80,
+                    units = "%"
+                )
+            )
+            put(
+                SwitchSetting(
+                    BooleanSetting.SMART_CACHE,
+                    titleId = R.string.smart_cache,
+                    descriptionId = R.string.smart_cache_description
                 )
             )
             put(

@@ -554,6 +554,11 @@ struct Values {
     SwitchableSetting<bool> frame_gen_dump_flow{linkage, false, "frame_gen_dump_flow",
                                                 Category::Renderer};
 
+    // Generates the frames that smart frame skip left out
+    SwitchableSetting<bool> frame_gen_fill_skips{linkage, true, "frame_gen_fill_skips",
+                                                 Category::Renderer, Specialization::Default,
+                                                 true, false, &frame_gen};
+
     SwitchableSetting<bool> use_asynchronous_gpu_emulation{linkage, true, "use_asynchronous_gpu_emulation",
                                                            Category::Renderer};
     // *nix platforms may have issues with the borderless windowed fullscreen mode.
@@ -729,6 +734,45 @@ struct Values {
 
     SwitchableSetting<bool> tile_fragment_barriers{linkage, true, "tile_fragment_barriers",
                                                    Category::RendererHacks};
+
+    SwitchableSetting<bool> smart_frameskip{linkage, false, "smart_frameskip",
+                                            Category::RendererHacks, Specialization::Default,
+                                            true, true};
+
+    // Limits skipping to a share of the frames instead of a number of frames in a row
+    SwitchableSetting<bool> smart_frameskip_percent_mode{linkage,
+                                                         false,
+                                                         "smart_frameskip_percent_mode",
+                                                         Category::RendererHacks,
+                                                         Specialization::Default,
+                                                         true,
+                                                         true,
+                                                         &smart_frameskip};
+
+    SwitchableSetting<u32, true> smart_frameskip_max_frames{linkage,
+                                                            1,
+                                                            1,
+                                                            4,
+                                                            "smart_frameskip_max_frames",
+                                                            Category::RendererHacks,
+                                                            Specialization::Countable,
+                                                            true,
+                                                            true,
+                                                            &smart_frameskip};
+
+    SwitchableSetting<u32, true> smart_frameskip_max_percent{linkage,
+                                                             50,
+                                                             10,
+                                                             80,
+                                                             "smart_frameskip_max_percent",
+                                                             Category::RendererHacks,
+                                                             Specialization::Countable |
+                                                                 Specialization::Percentage,
+                                                             true,
+                                                             true,
+                                                             &smart_frameskip};
+
+    SwitchableSetting<bool> smart_cache{linkage, false, "smart_cache", Category::RendererHacks};
 
     SwitchableSetting<bool> emulate_bgr565{linkage, false, "emulate_bgr565",
                                             Category::RendererHacks};

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -270,7 +271,16 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, Func&& draw_func) {
     query_cache.NotifySegment(true);
     HandleTransformFeedback();
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
+    KeepPassWithQueries();
     draw_func();
+}
+
+void RasterizerVulkan::KeepPassWithQueries() {
+    const auto& regs = maxwell3d->regs;
+    if (regs.zpass_pixel_count_enable || regs.transform_feedback_enabled ||
+        query_cache_runtime.HostConditionalRenderingSet()) {
+        scheduler.RenderCache().SetUnhashable();
+    }
 }
 
 void RasterizerVulkan::CollectAttributeHandleRuns(bool is_indexed) {
@@ -344,6 +354,14 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
 
         const auto record_draw = [this](const DrawParams& params) {
+            if (SmartCache& cache = scheduler.RenderCache(); cache.Hashing()) {
+                u64 sig = SmartCache::Mix(params.is_indexed, params.num_vertices);
+                sig = SmartCache::Mix(sig, params.num_instances);
+                sig = SmartCache::Mix(sig, params.first_index);
+                sig = SmartCache::Mix(sig, params.base_vertex);
+                cache.AddSignature(SmartCache::Mix(sig, params.base_instance));
+            }
+            scheduler.SetGpuWorkSize(u64(params.num_vertices) * params.num_instances);
             scheduler.Record([params](vk::CommandBuffer cmdbuf) {
                 if (params.is_indexed) {
                     cmdbuf.DrawIndexed(params.num_vertices, params.num_instances,
@@ -398,6 +416,8 @@ void RasterizerVulkan::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
     PrepareDraw(params.is_indexed, [this, &params] {
+        scheduler.RenderCache().SetUnhashable();
+        scheduler.SetGpuWorkSize(~0ULL);
         const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
@@ -668,6 +688,7 @@ void RasterizerVulkan::DrawTexture() {
 
     query_cache.NotifySegment(true);
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
+    KeepPassWithQueries();
     const auto& draw_texture_state = maxwell3d->draw_manager.draw_texture_state;
     const auto& sampler = texture_cache.GetSampler(draw_texture_state.src_sampler, false);
     const auto& texture = texture_cache.GetImageView(draw_texture_state.src_texture);
@@ -823,12 +844,35 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                                  regs.clear_surface.layer == 0 &&
                                  !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
+    if (scheduler.FrameSkip().Tracking() &&
+        TrackClearFrameSkip(framebuffer, use_color ? std::optional{regs.clear_surface.RT.Value()}
+                                                   : std::nullopt,
+                            use_depth || use_stencil,
+                            clear_covers_render_area && regs.clear_surface.layer == 0 &&
+                                (!use_color || color_full_channels) && !stencil_partial)) {
+        return;
+    }
     if (!can_defer_clear) {
         scheduler.RequestRenderpass(framebuffer);
+        if (SmartCache& cache = scheduler.RenderCache(); cache.Hashing()) {
+            u64 sig = SmartCache::Mix(0xc1ea, regs.clear_surface.raw);
+            for (const f32 channel : regs.clear_color) {
+                sig = SmartCache::Mix(sig, std::bit_cast<u32>(channel));
+            }
+            sig = SmartCache::Mix(sig, std::bit_cast<u32>(regs.clear_depth));
+            sig = SmartCache::Mix(sig, regs.clear_stencil);
+            sig = SmartCache::Mix(sig, regs.stencil_front_mask);
+            sig = SmartCache::Mix(sig, (u64(clear_rect.rect.offset.x) << 32) |
+                                           u32(clear_rect.rect.offset.y));
+            sig = SmartCache::Mix(sig, (u64(clear_rect.rect.extent.width) << 32) |
+                                           clear_rect.rect.extent.height);
+            cache.AddSignature(SmartCache::Mix(sig, layer_count));
+        }
     }
 
     query_cache.NotifySegment(true);
     query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
+    KeepPassWithQueries();
     UpdateViewportsState(regs);
 
     const u32 color_attachment = regs.clear_surface.RT;
@@ -912,6 +956,36 @@ void RasterizerVulkan::Clear(u32 layer_count) {
     }
 }
 
+bool RasterizerVulkan::TrackClearFrameSkip(const Framebuffer* framebuffer,
+                                           std::optional<u32> color_attachment,
+                                           bool depth_stencil, bool overwrite) {
+    SmartFrameSkip& frame_skip = scheduler.FrameSkip();
+    const auto& images = framebuffer->Images();
+    boost::container::static_vector<VkImage, 2> targets;
+    u32 image_index = 0;
+    const auto& formats = framebuffer->RenderPassKeyBase().color_formats;
+    for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {
+        if (formats[rt] == VideoCore::Surface::PixelFormat::Invalid) {
+            continue;
+        }
+        if (color_attachment && rt == *color_attachment) {
+            targets.push_back(images[image_index]);
+        }
+        ++image_index;
+    }
+    if (depth_stencil && image_index < framebuffer->NumImages()) {
+        targets.push_back(images[framebuffer->NumImages() - 1]);
+    }
+    for (const VkImage image : targets) {
+        frame_skip.NoteWrite(image, overwrite);
+    }
+    if (!frame_skip.Skipping() || targets.empty() || !frame_skip.AllDiscardable(targets)) {
+        return false;
+    }
+    frame_skip.NoteSkippedDraw();
+    return true;
+}
+
 void RasterizerVulkan::DispatchCompute() {
     FlushWork();
     gpu_memory->FlushCaching();
@@ -943,6 +1017,7 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
+        scheduler.SetGpuWorkSize(~0ULL);
         scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->IsBound()) {
@@ -954,8 +1029,20 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     const std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    scheduler.SetGpuWorkSize(u64(dim[0]) * dim[1] * dim[2]);
     const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
+        return;
+    }
+    // A grid read from stale launch parameters can be trillions of workgroups, which keeps the
+    // GPU busy for hours without the driver reporting a fault
+    constexpr u64 MAX_SANE_WORKGROUPS = u64{1} << 24;
+    if (u64{dim[0]} * dim[1] * dim[2] > MAX_SANE_WORKGROUPS) {
+        static u64 skipped_dispatches = 0;
+        if (std::has_single_bit(++skipped_dispatches)) {
+            LOG_WARNING(Render_Vulkan, "Skipping compute dispatch of {}x{}x{} workgroups ({} so far)",
+                        dim[0], dim[1], dim[2], skipped_dispatches);
+        }
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
@@ -1001,6 +1088,17 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+    if (type == VideoCommon::QueryType::ZPassPixelCount64) {
+        SmartFrameSkip& frame_skip = scheduler.FrameSkip();
+        frame_skip.NoteOcclusionQuery();
+        if (frame_skip.Skipping()) {
+            // Draws of a skipped frame are left out, so report what they test as visible
+            static constexpr u32 VISIBLE_SAMPLES = 0x10000;
+            query_cache.CounterReport(gpu_addr, VideoCommon::QueryType::Payload, flags,
+                                      VISIBLE_SAMPLES, subreport);
+            return;
+        }
+    }
     query_cache.CounterReport(gpu_addr, type, flags, payload, subreport);
 }
 

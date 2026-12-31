@@ -11,6 +11,7 @@
 
 #include <format>
 
+#include "common/logging.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 
 
@@ -58,6 +59,7 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
 
+    master_semaphore->SetStallCallback([this](u64 tick) { ReportStall(tick); });
     AcquireNewChunk();
     AllocateWorkerCommandBuffer();
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
@@ -114,6 +116,14 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
                                     const VkClearValue* clear_values, u32 clear_value_count,
                                     VkExtent2D render_area) {
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
+    if (smart_cache.Tracking()) {
+        pass_mark = chunk->GetMark();
+        pass_chunk_serial = chunk_serial;
+        smart_cache.BeginPass(framebuffer_handle,
+                              std::span(framebuffer->Images().data(), framebuffer->NumImages()),
+                              pending_clear_mask, std::span(clear_values, clear_value_count));
+    }
+    pending_clear_mask = 0;
     state.renderpass = renderpass;
     state.framebuffer = framebuffer_handle;
     state.render_area = render_area;
@@ -165,14 +175,21 @@ void Scheduler::RealizeDeferredClear() {
 
     std::array<VkClearValue, 9> clear_values{};
     u32 count = 0;
+    u32 cleared_mask = 0;
     const RenderPassKey& base = dc.framebuffer->RenderPassKeyBase();
     for (u32 slot = 0; slot < 8; ++slot) {
         if (base.color_formats[slot] == VideoCore::Surface::PixelFormat::Invalid) {
             continue;
         }
+        if ((dc.color_clear_mask >> slot) & 1) {
+            cleared_mask |= 1u << count;
+        }
         clear_values[count++] = dc.color_values[slot];
     }
     if (base.depth_format != VideoCore::Surface::PixelFormat::Invalid) {
+        if (dc.depth_stencil) {
+            cleared_mask |= 1u << count;
+        }
         clear_values[count++] = dc.depth_stencil_value;
     }
     const u32 color_discard_mask =
@@ -182,6 +199,7 @@ void Scheduler::RealizeDeferredClear() {
     const VkRenderPass renderpass = dc.framebuffer->RenderPassVariant(
         dc.color_clear_mask, dc.depth_stencil, color_discard_mask, depth_stencil_discard);
     EndRenderPass();
+    pending_clear_mask = cleared_mask;
     BeginRenderPassImpl(dc.framebuffer, renderpass, clear_values.data(), count);
 }
 
@@ -415,6 +433,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
     InvalidateState();
 
     const u64 signal_value = master_semaphore->NextTick();
+    LogSubmittedWork(signal_value);
     RecordWithUploadBuffer([signal_semaphore, wait_semaphore, signal_value,
                             this](vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf) {
         static constexpr VkMemoryBarrier WRITE_BARRIER{
@@ -477,6 +496,13 @@ void Scheduler::EndRenderPass()
         if (!state.renderpass) {
             return;
         }
+        // A pass that would draw what its images already hold is dropped with its commands
+        const bool dropped = smart_cache.Tracking() && smart_cache.EndPass() &&
+                             pass_chunk_serial == chunk_serial;
+        if (dropped) {
+            chunk->Rollback(pass_mark);
+            InvalidateState();
+        }
 
         query_cache->CounterClose(VideoCommon::QueryType::StreamingByteCount);
 
@@ -489,7 +515,7 @@ void Scheduler::EndRenderPass()
         query_cache->CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, false);
         query_cache->NotifySegment(false);
 
-        Record([num_images = num_renderpass_images,
+        if (!dropped) Record([num_images = num_renderpass_images,
                        images = renderpass_images,
                        ranges = renderpass_image_ranges,
                        has_transform_feedback = device.IsExtTransformFeedbackSupported()](
@@ -571,8 +597,68 @@ void Scheduler::EndRenderPass()
     }
 
 
+void Scheduler::LogSubmittedWork(u64 tick) {
+    // Kept raw: it is only formatted when the GPU stalls
+    std::vector<GpuWork> work;
+    {
+        std::scoped_lock lock{work_log_mutex};
+        if (work_log.size() >= MAX_WORK_LOG) {
+            work = std::move(work_log.front().work);
+            work_log.pop_front();
+        }
+        work.swap(pending_work);
+        work_log.push_back({tick, std::move(work), pending_work_dropped});
+    }
+    pending_work.clear();
+    pending_work_dropped = 0;
+}
+
+void Scheduler::ReportStall(u64 tick) {
+    master_semaphore->Refresh();
+    const u64 gpu_tick = master_semaphore->KnownGpuTick();
+    LOG_CRITICAL(Render_Vulkan, "GPU stalled: waiting for tick {}, GPU finished tick {}", tick,
+                 gpu_tick);
+    std::scoped_lock lock{work_log_mutex};
+    for (const SubmittedWork& submitted : work_log) {
+        if (submitted.tick <= gpu_tick) {
+            continue;
+        }
+        // Distinct shaders in submission order, with how many times each ran in a row
+        const auto& work = submitted.work;
+        std::string summary;
+        size_t run = 0;
+        u64 run_size = 0;
+        for (size_t i = 0; i < work.size(); ++i) {
+            ++run;
+            run_size = (std::max)(run_size, work[i].size);
+            const bool last = i + 1 == work.size() || work[i + 1].kind != work[i].kind ||
+                              work[i + 1].hash != work[i].hash ||
+                              work[i + 1].hash2 != work[i].hash2;
+            if (!last) {
+                continue;
+            }
+            summary += work[i].hash2 != 0
+                           ? std::format(" {}:{:016x}/{:016x}x{}", work[i].kind, work[i].hash,
+                                         work[i].hash2, run)
+                           : std::format(" {}:{:016x}x{}", work[i].kind, work[i].hash, run);
+            if (run_size == ~0ULL) {
+                summary += "[indirect]";
+            } else if (run_size != 0) {
+                summary += std::format("[max {}]", run_size);
+            }
+            run = 0;
+            run_size = 0;
+        }
+        if (submitted.dropped != 0) {
+            summary += std::format(" (+{} more)", submitted.dropped);
+        }
+        LOG_CRITICAL(Render_Vulkan, "GPU stalled: tick {} ran{}", submitted.tick, summary);
+    }
+}
+
 void Scheduler::AcquireNewChunk() {
     std::scoped_lock rl{reserve_mutex};
+    ++chunk_serial;
 
     if (chunk_reserve.empty()) {
         // If we don't have anything reserved, we need to make a new chunk.

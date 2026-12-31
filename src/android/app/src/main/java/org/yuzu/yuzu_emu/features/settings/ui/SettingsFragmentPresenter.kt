@@ -119,6 +119,7 @@ class SettingsFragmentPresenter(
             }
             add(IntSetting.RENDERER_FRAME_GEN_GENERATED_RATE.key)
             add(IntSetting.RENDERER_FRAME_GEN_QUEUE_TARGET.key)
+            add(BooleanSetting.RENDERER_FRAME_GEN_FILL_SKIPS.key)
             add(BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO.key)
             if (!BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO.getBoolean(
                     getNeedsGlobalForKey(BooleanSetting.RENDERER_FRAME_GEN_FLOW_SCALE_AUTO.key)
@@ -559,6 +560,22 @@ class SettingsFragmentPresenter(
             add(BooleanSetting.SKIP_CPU_INNER_INVALIDATION.key)
             add(BooleanSetting.FIX_BLOOM_EFFECTS.key)
             add(BooleanSetting.TILE_FRAGMENT_BARRIERS.key)
+            add(BooleanSetting.SMART_FRAMESKIP.key)
+            if (BooleanSetting.SMART_FRAMESKIP.getBoolean(
+                    getNeedsGlobalForKey(BooleanSetting.SMART_FRAMESKIP.key)
+                )
+            ) {
+                add(BooleanSetting.SMART_FRAMESKIP_PERCENT_MODE.key)
+                if (BooleanSetting.SMART_FRAMESKIP_PERCENT_MODE.getBoolean(
+                        getNeedsGlobalForKey(BooleanSetting.SMART_FRAMESKIP_PERCENT_MODE.key)
+                    )
+                ) {
+                    add(IntSetting.SMART_FRAMESKIP_MAX_PERCENT.key)
+                } else {
+                    add(IntSetting.SMART_FRAMESKIP_MAX_FRAMES.key)
+                }
+            }
+            add(BooleanSetting.SMART_CACHE.key)
             add(BooleanSetting.EMULATE_BGR565.key)
             add(BooleanSetting.RENDERER_ASYNCHRONOUS_SHADERS.key)
             add(IntSetting.ANDROID_PIPELINE_WORKERS.key)

@@ -31,6 +31,9 @@ public:
 
     [[nodiscard]] size_t WantedGenerations(size_t capacity);
 
+    /// Generates exactly the given number of frames next, bypassing the pacer
+    void ForceGenerations(size_t count, size_t capacity);
+
     [[nodiscard]] size_t GeneratedFrameCount() const;
 
     /// Whether generated frames are guest sized and still have to be upscaled and presented

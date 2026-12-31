@@ -312,6 +312,20 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, tile_fragment_barriers, tr("Keep shader-blended draws in one pass"),
            tr("Orders draws that blend in the shader without splitting the render pass on mobile "
               "GPUs.\nDisable if a game shows broken UI."));
+    INSERT(Settings, smart_frameskip, tr("Smart frame skip"),
+           tr("Learns which images each frame redraws from scratch and skips drawing them while "
+              "the game runs below full speed, up to the chosen limit.\nMay cause flicker or "
+              "stale effects."));
+    INSERT(Settings, smart_frameskip_percent_mode, tr("Limit frame skip by percentage"),
+           tr("Limits skipping to a share of all frames instead of a number of frames in a row."));
+    INSERT(Settings, smart_frameskip_max_frames, tr("Most frames skipped in a row"),
+           tr("Frames are only skipped while the game falls behind, never more than this many "
+              "in a row."));
+    INSERT(Settings, smart_frameskip_max_percent, tr("Most frames skipped"),
+           tr("Frames are only skipped while the game falls behind, never more than this share "
+              "of them."));
+    INSERT(Settings, smart_cache, tr("Smart render cache"),
+           tr("Skips render passes that would draw exactly what their images already hold."));
 
     // Renderer (Extensions)
     INSERT(Settings, dyna_state, tr("Extended Dynamic State"),

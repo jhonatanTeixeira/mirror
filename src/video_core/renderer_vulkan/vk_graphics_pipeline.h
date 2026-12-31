@@ -193,6 +193,15 @@ private:
 
     void MarkRenderPassStorageImages(std::span<const VideoCommon::ImageViewInOut> views);
 
+    /// Records the image accesses of the draw for smart frame skip. Returns true when the draw
+    /// is left out.
+    bool TrackFrameSkip(std::span<const VideoCommon::ImageViewInOut> views);
+
+    /// Adds the draw to the signature of the current pass for the smart render cache
+    void TrackRenderCache(std::span<const VideoCommon::ImageViewInOut> views,
+                          std::span<const VideoCommon::SamplerId> samplers, bool is_indexed,
+                          bool configured);
+
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
                        const RenderAreaPushConstant& render_are);
 

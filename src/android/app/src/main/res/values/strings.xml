@@ -398,6 +398,8 @@
     <string name="frame_gen_queue_target_0">Lowest latency (Unbuffered)</string>
     <string name="frame_gen_queue_target_1">Balanced (1 frame)</string>
     <string name="frame_gen_queue_target_2">Smoothest (2 frames)</string>
+    <string name="frame_gen_fill_skips">Generate skipped frames</string>
+    <string name="frame_gen_fill_skips_description">When smart frame skip leaves out a frame, generate it instead of waiting for the next one.</string>
     <string name="frame_gen_flow_scale_auto">Match motion estimation to the game</string>
     <string name="frame_gen_flow_scale_auto_description">Estimate motion at the resolution the game actually renders instead of the upscaled output. Costs nothing in accuracy, since upscaling adds no motion detail.</string>
     <string name="frame_gen_flow_scale">Motion estimation resolution</string>
@@ -649,6 +651,16 @@
     <string name="fix_bloom_effects">Fix Bloom Effects</string>
     <string name="fix_bloom_effects_description">Removes bloom in Burnout.</string>
     <string name="tile_fragment_barriers">Keep shader-blended draws in one pass</string>
+    <string name="smart_frameskip">Smart frame skip</string>
+    <string name="smart_frameskip_description">Learns which images each frame redraws from scratch and skips drawing them while the game runs below full speed, up to the limit below. Compute work still runs. With frame generation on, the skipped frames are generated. May cause flicker or stale effects.</string>
+    <string name="smart_frameskip_percent_mode">Limit by percentage</string>
+    <string name="smart_frameskip_percent_mode_description">Limit skipping to a share of all frames instead of a number of frames in a row.</string>
+    <string name="smart_frameskip_max_frames">Most frames skipped in a row</string>
+    <string name="smart_frameskip_max_frames_description">Frames are only skipped while the game falls behind, never more than this many in a row.</string>
+    <string name="smart_frameskip_max_percent">Most frames skipped</string>
+    <string name="smart_frameskip_max_percent_description">Frames are only skipped while the game falls behind, never more than this share of them, spread out evenly.</string>
+    <string name="smart_cache">Smart render cache</string>
+    <string name="smart_cache_description">Skips render passes that would draw exactly what their images already hold, such as static menus. Costs some CPU time to compare the draws.</string>
     <string name="tile_fragment_barriers_description">Orders draws that blend in the shader without splitting the render pass on mobile GPUs. Speeds up UI heavy games like Final Fantasy Tactics. Disable if a game shows broken UI.</string>
     <string name="emulate_bgr565">Emulate BGR565</string>
     <string name="emulate_bgr565_description">Fixes problems with inverted colors in games or strange artifacts or strange shadows.</string>

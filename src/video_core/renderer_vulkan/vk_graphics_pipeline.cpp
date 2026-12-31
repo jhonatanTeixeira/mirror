@@ -37,6 +37,7 @@
 #endif
 
 import common.bit;
+import common.hash;
 import common.settings;
 
 namespace Vulkan {
@@ -628,6 +629,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     texture_cache.CheckFeedbackLoop(std::span<const VideoCommon::ImageViewInOut>{views.data(),
                                                                                  views.size()});
     const std::span<const VideoCommon::ImageViewInOut> view_span{views.data(), views.size()};
+    if (scheduler.FrameSkip().Tracking() && TrackFrameSkip(view_span)) {
+        return false;
+    }
     if (scheduler.HasPendingFragmentBarrier()) {
         const bool depends_on_prior_work =
             has_side_effects || reads_storage || texture_cache.SamplesRenderTarget(view_span);
@@ -642,6 +646,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         return false;
     }
     const bool configured = ConfigureDraw(rescaling, render_area);
+    // Vertex and fragment shaders, as named by shader dumps
+    scheduler.NoteGpuWork('g', key.unique_hashes[1], key.unique_hashes[5]);
+    if (scheduler.RenderCache().Tracking()) {
+        TrackRenderCache(view_span, std::span(samplers.data(), samplers.size()), is_indexed,
+                         configured);
+    }
     // Transform feedback writes buffers that later draws of the same pass may read
     if (has_side_effects || regs.transform_feedback_enabled != 0) {
         scheduler.MarkRenderPassSideEffects();
@@ -843,6 +853,256 @@ bool GraphicsPipeline::CanBarrierInRenderPass(
                                 scheduler.RenderPassWritesStorageImage(image_view.ImageHandle());
     });
     return !samples_written_image;
+}
+
+bool GraphicsPipeline::TrackFrameSkip(std::span<const VideoCommon::ImageViewInOut> views) {
+    SmartFrameSkip& frame_skip = scheduler.FrameSkip();
+    const auto& regs = maxwell3d->regs;
+    boost::container::small_vector<VkImage, 16> outputs;
+    size_t view_index = 0;
+    for (const Shader::Info& info : stage_infos) {
+        view_index += Shader::NumDescriptors(info.texture_buffer_descriptors);
+        view_index += Shader::NumDescriptors(info.image_buffer_descriptors);
+        const auto note = [&](bool is_read, bool is_written) {
+            if (view_index >= views.size()) {
+                return;
+            }
+            const VideoCommon::ImageViewInOut& view = views[view_index++];
+            if (!view.id) {
+                return;
+            }
+            const ImageView& image_view = texture_cache.GetImageView(view.id);
+            if (!image_view.image_id) {
+                return;
+            }
+            const VkImage image = image_view.ImageHandle();
+            if (is_read) {
+                frame_skip.NoteRead(image);
+            }
+            if (is_written) {
+                frame_skip.NoteWrite(image, true);
+                outputs.push_back(image);
+            }
+        };
+        for (const auto& desc : info.texture_descriptors) {
+            for (u32 i = 0; i < desc.count; ++i) {
+                note(true, false);
+            }
+        }
+        for (const auto& desc : info.image_descriptors) {
+            for (u32 i = 0; i < desc.count; ++i) {
+                note(desc.is_read || !desc.is_written, desc.is_written);
+            }
+        }
+    }
+
+    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    const auto& images = framebuffer->Images();
+    const auto& formats = framebuffer->RenderPassKeyBase().color_formats;
+    u32 image_index = 0;
+    for (size_t rt = 0; rt < Maxwell::NumRenderTargets; ++rt) {
+        if (formats[rt] == VideoCore::Surface::PixelFormat::Invalid) {
+            continue;
+        }
+        const VkImage image = images[image_index++];
+        const auto& mask = regs.color_mask[regs.color_mask_common ? 0 : rt];
+        if (!mask.R && !mask.G && !mask.B && !mask.A) {
+            continue;
+        }
+        const bool overwrite =
+            mask.R && mask.G && mask.B && mask.A && regs.blend.enable[rt] == 0;
+        frame_skip.NoteWrite(image, overwrite);
+        outputs.push_back(image);
+    }
+    if (image_index < framebuffer->NumImages()) {
+        const VkImage image = images[framebuffer->NumImages() - 1];
+        const bool depth_reads =
+            regs.depth_test_enable != 0 &&
+            regs.depth_test_func != Maxwell::ComparisonOp::Always_D3D &&
+            regs.depth_test_func != Maxwell::ComparisonOp::Always_GL;
+        const bool stencil = regs.stencil_enable != 0;
+        if (depth_reads || stencil) {
+            frame_skip.NoteRead(image);
+        }
+        if (regs.depth_write_enabled != 0 || stencil) {
+            frame_skip.NoteWrite(image, true);
+            outputs.push_back(image);
+        }
+    }
+
+    if (!frame_skip.Skipping() || outputs.empty() || writes_buffers ||
+        regs.transform_feedback_enabled != 0 || !frame_skip.AllDiscardable(outputs)) {
+        return false;
+    }
+    frame_skip.NoteSkippedDraw();
+    return true;
+}
+
+void GraphicsPipeline::TrackRenderCache(std::span<const VideoCommon::ImageViewInOut> views,
+                                        std::span<const VideoCommon::SamplerId> samplers,
+                                        bool is_indexed, bool configured) {
+    const auto mix = [](u64 hash, u64 value) { return SmartCache::Mix(hash, value); };
+    SmartCache& cache = scheduler.RenderCache();
+    const auto& regs = maxwell3d->regs;
+    const bool hashing = cache.Hashing();
+    const bool hashable = configured && !writes_buffers && !has_side_effects &&
+                          !uses_pointer_windows && regs.transform_feedback_enabled == 0 &&
+                          (regs.zpass_pixel_count_enable == 0 ||
+                           !scheduler.FrameSkip().OcclusionQueriesInUse());
+    u64 sig = 0;
+    const auto mix_image = [&](const VideoCommon::ImageViewInOut& view, bool is_written) {
+        if (!view.id) {
+            sig = mix(sig, 0);
+            return;
+        }
+        const ImageView& image_view = texture_cache.GetImageView(view.id);
+        sig = mix(sig, view.id.index);
+        sig = mix(sig, static_cast<u64>(image_view.format));
+        if (!image_view.image_id) {
+            sig = mix(sig, image_view.GpuAddr());
+            return;
+        }
+        const VkImage image = image_view.ImageHandle();
+        if (is_written) {
+            cache.AddStorageOutput(image);
+        } else if (hashing) {
+            sig = mix(sig, cache.ContentOf(image));
+        }
+    };
+    ForEachImageView(stage_infos, views,
+                     [&](const VideoCommon::ImageViewInOut& view, bool is_image, bool is_written) {
+                         mix_image(view, is_image && is_written);
+                     });
+    if (!hashing) {
+        return;
+    }
+    if (!hashable) {
+        cache.SetUnhashable();
+        return;
+    }
+
+    thread_local std::vector<u8> scratch;
+    const auto hash_range = [&](GPUVAddr addr, size_t size) -> u64 {
+        if (addr == 0 || size == 0) {
+            return 0;
+        }
+        size = (std::min<size_t>)(size, size_t{1} << 20);
+        const u8* span = gpu_memory->GetSpan(addr, size);
+        if (!span) {
+            scratch.resize(size);
+            gpu_memory->ReadBlockUnsafe(addr, scratch.data(), size);
+            span = scratch.data();
+        }
+        return Common::CityHash64(reinterpret_cast<const char*>(span), size);
+    };
+    const auto hash_obj = [](const auto& obj) {
+        return Common::CityHash64(reinterpret_cast<const char*>(&obj), sizeof(obj));
+    };
+    sig = mix(sig, key.Hash());
+#define HASH_REG(name) sig = mix(sig, hash_obj(regs.name))
+    HASH_REG(viewport_transform);
+    HASH_REG(viewports);
+    HASH_REG(scissor_test);
+    HASH_REG(blend_color);
+    HASH_REG(blend);
+    HASH_REG(blend_per_target);
+    HASH_REG(blend_per_target_enabled);
+    HASH_REG(color_mask);
+    HASH_REG(color_mask_common);
+    HASH_REG(stencil_front_ref);
+    HASH_REG(stencil_front_mask);
+    HASH_REG(stencil_front_func_mask);
+    HASH_REG(stencil_front_op);
+    HASH_REG(stencil_back_ref);
+    HASH_REG(stencil_back_mask);
+    HASH_REG(stencil_back_func_mask);
+    HASH_REG(stencil_back_op);
+    HASH_REG(stencil_two_side_enable);
+    HASH_REG(stencil_enable);
+    HASH_REG(depth_test_enable);
+    HASH_REG(depth_write_enabled);
+    HASH_REG(depth_test_func);
+    HASH_REG(depth_bias);
+    HASH_REG(depth_bias_clamp);
+    HASH_REG(slope_scale_depth_bias);
+    HASH_REG(depth_bounds);
+    HASH_REG(depth_bounds_enable);
+    HASH_REG(depth_mode);
+    HASH_REG(polygon_offset_point_enable);
+    HASH_REG(polygon_offset_line_enable);
+    HASH_REG(polygon_offset_fill_enable);
+    HASH_REG(line_width_smooth);
+    HASH_REG(line_width_aliased);
+    HASH_REG(gl_cull_test_enabled);
+    HASH_REG(gl_cull_face);
+    HASH_REG(gl_front_face);
+    HASH_REG(window_origin);
+    HASH_REG(primitive_restart);
+    HASH_REG(rasterize_enable);
+    HASH_REG(logic_op);
+    HASH_REG(vertex_attrib_format);
+    HASH_REG(vertex_stream_instances);
+    HASH_REG(rt_control);
+    HASH_REG(surface_clip);
+    HASH_REG(anti_alias_alpha_control);
+    HASH_REG(conservative_raster_enable);
+    HASH_REG(viewport_scale_offset_enabled);
+    HASH_REG(line_stipple_enable);
+    HASH_REG(point_size);
+    HASH_REG(user_clip_enable);
+    HASH_REG(polygon_mode_front);
+    HASH_REG(polygon_mode_back);
+    HASH_REG(alpha_test_enabled);
+    HASH_REG(alpha_test_ref);
+    HASH_REG(alpha_test_func);
+    HASH_REG(viewport_clip_control);
+#undef HASH_REG
+    for (const VideoCommon::SamplerId sampler : samplers) {
+        sig = mix(sig, sampler.index);
+    }
+    for (size_t stage = 0; stage < stage_infos.size(); ++stage) {
+        const Shader::Info& info = stage_infos[stage];
+        if (info.uses_global_memory || !info.storage_buffers_descriptors.empty() ||
+            !info.texture_buffer_descriptors.empty() || !info.image_buffer_descriptors.empty()) {
+            cache.SetUnhashable();
+            return;
+        }
+        u32 mask = info.constant_buffer_mask;
+        const auto& cbufs = maxwell3d->state.shader_stages[stage].const_buffers;
+        while (mask != 0) {
+            const u32 index = static_cast<u32>(std::countr_zero(mask));
+            mask &= mask - 1;
+            const auto& cbuf = cbufs[index];
+            if (!cbuf.enabled) {
+                continue;
+            }
+            u32 size = info.constant_buffer_used_sizes[index];
+            if (size == 0 || size > cbuf.size) {
+                size = cbuf.size;
+            }
+            sig = mix(sig, mix(index, hash_range(cbuf.address, size)));
+        }
+    }
+    for (size_t i = 0; i < regs.vertex_streams.size(); ++i) {
+        const auto& stream = regs.vertex_streams[i];
+        if (!stream.IsEnabled()) {
+            continue;
+        }
+        const GPUVAddr start = stream.Address();
+        const GPUVAddr end = regs.vertex_stream_limits[i].Address();
+        sig = mix(sig, stream.stride);
+        if (end >= start) {
+            sig = mix(sig, hash_range(start, end - start + 1));
+        }
+    }
+    if (is_indexed) {
+        const auto& index_buffer = maxwell3d->draw_manager.draw_state.index_buffer;
+        sig = mix(sig, static_cast<u64>(index_buffer.format));
+        sig = mix(sig, hash_range(index_buffer.IndexStart(),
+                                       size_t{index_buffer.count} *
+                                           index_buffer.FormatSizeInBytes()));
+    }
+    cache.AddDraw(sig);
 }
 
 void GraphicsPipeline::MarkRenderPassStorageImages(

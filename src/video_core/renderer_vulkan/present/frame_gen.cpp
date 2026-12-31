@@ -345,6 +345,16 @@ size_t FrameGen::WantedGenerations(size_t capacity) {
     return plan.generations;
 }
 
+void FrameGen::ForceGenerations(size_t count, size_t capacity) {
+    pacer.Reset();
+    if (unavailable) {
+        plan = {};
+        return;
+    }
+    const size_t ceiling = std::min(capacity, Settings::FrameGenMaxGenerations());
+    plan = {.generations = std::min(count, ceiling), .warm = ceiling != 0};
+}
+
 size_t FrameGen::GeneratedFrameCount() const {
     return generated ? last_generations : 0;
 }

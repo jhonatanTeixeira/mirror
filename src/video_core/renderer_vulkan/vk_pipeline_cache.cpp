@@ -682,6 +682,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline() {
     if (is_new) {
         pipeline = CreateComputePipeline(key, shader);
     }
+    scheduler.NoteGpuWork('c', key.unique_hash);
     if (!pipeline || !large_storage_capable || !pipeline->WantsLargeStorage()) {
         return pipeline.get();
     }
