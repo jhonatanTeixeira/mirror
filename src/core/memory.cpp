@@ -620,8 +620,12 @@ struct Memory::Impl {
 
             page_table.entries.ZeroRegion(base, end);
         } else {
+            // The id only tells adjacent mappings apart, so it may wrap: games that stream levels
+            // map more than 65535 times. 0 is left to unmapped pages
             auto current_block = block_count.fetch_add(1, std::memory_order_relaxed);
-            ASSERT(current_block != 65535);
+            if (current_block == 0) {
+                current_block = block_count.fetch_add(1, std::memory_order_relaxed);
+            }
 
             page_table.entries.CommitRegion(base, end);
             while (base != end) {
